@@ -481,7 +481,7 @@
   // o: { f, lo, hi, cell, color(x,y,z,n), weights, mat, mirror, hand }
   function part(o, skel) {
     fine = true;
-    const { pos, nor, idx } = mesh(o.f, o.lo, o.hi, o.cell);
+    const { pos, nor, idx } = mesh(o.f, o.lo, o.hi, o.cell * detail);
     const V = pos.length / 3, N = o.mirror ? V * 2 : V;
     const P = new Float32Array(N * 3), Q = new Float32Array(N * 3), col = new Float32Array(N * 3), ao = new Float32Array(N);
     const si = new Uint16Array(N * 4), sw = new Float32Array(N * 4);
@@ -623,7 +623,9 @@
   }
 
   // Parts are generated one by one so the loading bar can move
-  async function build(onProgress) {
+  let detail = 1;   // cell size multiplier: above 1 gives a lighter mesh for phones
+  async function build(onProgress, cellScale = 1) {
+    detail = cellScale;
     makeMaterials();
     const bones = buildSkeleton(), root = new THREE.Group(); root.add(bones[0]); root.updateMatrixWorld(true);
     const skel = { root, skeleton: new THREE.Skeleton(bones) };

@@ -2,10 +2,11 @@
 (async function () {
   const { smooth, clamp, mix, noise, rnd } = SDF, { sin, cos, PI, min, max, abs } = Math;
   const Q = Object.fromEntries(new URLSearchParams(location.hash.slice(1)));   // debug: #mode=walk&t=1.2&az=30&el=5&d=3&y=1&freeze=1
+  const PHONE = Q.phone ? Q.phone === '1' : matchMedia('(pointer: coarse)').matches;   // lighter mesh on touch devices
   const $ = id => document.getElementById(id);
 
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: !!Q.freeze });
-  renderer.setPixelRatio(min(devicePixelRatio, 2));
+  let ratio = min(devicePixelRatio, 2); renderer.setPixelRatio(ratio);
   renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.12;
   document.body.prepend(renderer.domElement);
@@ -34,7 +35,7 @@
 
   // ---------------------------------------------------------------- the single light
   const sun = new THREE.DirectionalLight('#ffe2c4', 3.0); sun.position.set(2.6, 3.7, 4.2);
-  sun.castShadow = true; sun.shadow.mapSize.set(4096, 4096); sun.shadow.radius = 5; sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.006;
+  sun.castShadow = true; sun.shadow.mapSize.setScalar(PHONE ? 2048 : 4096); sun.shadow.radius = PHONE ? 2.5 : 5; sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.006;
   Object.assign(sun.shadow.camera, { left: -1.7, right: 1.7, top: 1.8, bottom: -1.8, near: 0.5, far: 12 });
   sun.target.position.set(0, 0.8, 0); scene.add(sun, sun.target);
 
@@ -97,7 +98,7 @@
 
   // ---------------------------------------------------------------- character
   const t0 = performance.now();
-  const ch = await Character.build(p => { $('bar').style.width = p * 100 + '%'; });
+  const ch = await Character.build(p => { $('bar').style.width = p * 100 + '%'; }, PHONE ? 1.4 : 1);
   scene.add(ch.root); const rig = new Motion.Rig(ch);
   console.info(`character: ${Math.round(ch.tris / 1000)}k triangles, built in ${Math.round(performance.now() - t0)} ms`);
 
@@ -133,7 +134,7 @@
     const p = ptr.get(e.pointerId); if (!p) return;
     const gap = () => { const [a, b] = [...ptr.values()]; return Math.hypot(a[0] - b[0], a[1] - b[1]); }, before = ptr.size === 2 ? gap() : 0;
     const dx = e.clientX - p[0], dy = e.clientY - p[1]; p[0] = e.clientX; p[1] = e.clientY; touched = performance.now();
-    if (ptr.size === 2) zoom(before / gap()); else { goal.az -= dx * 0.006; goal.el = clamp(goal.el + dy * 0.005, -0.35, 1.35); }
+    if (ptr.size === 2) zoom(max(before, 1) / max(gap(), 1)); else { goal.az -= dx * 0.006; goal.el = clamp(goal.el + dy * 0.005, -0.35, 1.35); }
   });
   el.addEventListener('wheel', e => { e.preventDefault(); zoom(Math.exp(e.deltaY * 0.0012)); }, { passive: false });
   function placeCamera(dt) {
@@ -161,6 +162,14 @@
     renderer.render(scene, camera); document.title = 'frozen'; return;
   }
   step(0); renderer.compile(scene, camera); document.body.classList.add('ready');
+  // drop the resolution step by step while the device cannot hold about 40 fps
+  let slowT = 0, slowN = 0;
+  function adapt(ms) {
+    if (ms > 250) { slowT = slowN = 0; return; }   // tab was in the background
+    slowT += ms; if (++slowN < 45) return;
+    if (slowT / slowN > 25 && ratio > 1) { ratio = max(1, ratio * 0.8); renderer.setPixelRatio(ratio); }
+    slowT = slowN = 0;
+  }
   let last = performance.now();
-  renderer.setAnimationLoop(now => { const dt = clamp((now - last) / 1000, 0, 0.05); last = now; step(dt); placeCamera(dt); renderer.render(scene, camera); });
+  renderer.setAnimationLoop(now => { adapt(now - last); const dt = clamp((now - last) / 1000, 0, 0.05); last = now; step(dt); placeCamera(dt); renderer.render(scene, camera); });
 })().catch(e => { console.error(e); document.getElementById('msg').textContent = 'Не получилось запустить сцену: ' + e.message; });
