@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Алекс 3D</title>
+<style>
+  :root { color-scheme: dark; --bg: #14110f; --panel: rgba(20,17,15,.78); --line: rgba(255,240,225,.14); --text: #f3ebe3; --dim: #b9aca0; --on: #f0d3a8; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg); color: var(--text); font: 500 15px/1.2 -apple-system, "SF Pro Text", "Segoe UI", sans-serif; }
+  canvas { display: block; touch-action: none; cursor: grab; opacity: 0; transition: opacity .8s; }
+  canvas.drag { cursor: grabbing; }
+  .ready canvas { opacity: 1; }
+  #ui { position: fixed; left: 0; right: 0; bottom: max(22px, env(safe-area-inset-bottom)); display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; padding: 0 12px; pointer-events: none; opacity: 0; transition: opacity .8s .3s; }
+  .ready #ui { opacity: 1; }
+  .group { display: flex; gap: 2px; padding: 4px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); backdrop-filter: blur(14px); pointer-events: auto; }
+  button { min-height: 44px; padding: 0 18px; border: 0; border-radius: 8px; background: none; color: var(--dim); font: inherit; cursor: pointer; transition: background .2s, color .2s; }
+  button:hover { color: var(--text); }
+  button:focus-visible { outline: 2px solid var(--on); outline-offset: 1px; }
+  button[aria-pressed=true] { background: var(--on); color: #221a10; }
+  #load { position: fixed; inset: 0; display: grid; place-content: center; gap: 14px; text-align: center; color: var(--dim); transition: opacity .5s; }
+  .ready #load { opacity: 0; pointer-events: none; }
+  #track { width: 220px; height: 3px; margin: auto; border-radius: 2px; background: var(--line); overflow: hidden; }
+  #bar { width: 0; height: 100%; background: var(--on); transition: width .2s; }
+  .shot #ui, .shot #load { display: none; } .shot canvas { transition: none; }
+  @media (max-width: 460px) { button { padding: 0 13px; } }
+</style>
+</head>
+<body>
+<div id="load"><div id="msg">Собираю персонажа…</div><div id="track"><div id="bar"></div></div></div>
+<div id="ui">
+  <div class="group" role="group" aria-label="Что делать">
+    <button data-mode="idle">Стою</button><button data-mode="walk">Иду</button><button data-mode="dance">Танцую</button>
+  </div>
+  <div class="group"><button id="auto" aria-pressed="false">Автовращение</button></div>
+</div>
+<script src="vendor/three.js"></script>
+<script src="src/sdf.js"></script>
+<script src="src/character.js"></script>
+<script src="src/motion.js"></script>
+<script src="src/main.js"></script>
+</body>
+</html>
