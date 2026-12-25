@@ -13,7 +13,7 @@ class Neon {
             rim: .92, pale: .36,    // coloured light on the edges of the face; how much paler it is than on the clothes
             aside: 1.45, behind: 1.75, smooth: .7,   // the coloured lights stand further back for the face; how much of the pores is smoothed
             instead: 0xa98cff },    // replaces green on the skin
-    shadow: { strength: .80, length: 1, softness: 1,   // two shadows on the floor, one from each side
+    shadow: { strength: .90, length: 1, softness: 1,   // two shadows on the floor, one from each side
               lag: 1.1, drift: 4,   // seconds behind the camera, degrees of slow swaying
               reach: .017 },        // faint neutral light on the outer floor that lets them be seen
     // [left of the view, right of the view], one pair per variant; "Встряхнуть" goes to the next variant
