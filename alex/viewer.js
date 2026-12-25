@@ -23,7 +23,7 @@
   T.ShaderChunk.lights_fragment_begin = T.ShaderChunk.lights_fragment_begin.replace('( directLight.visible && receiveShadow ) ? lampShadow(', '( directLight.visible && receiveShadow && dot( geometryNormal, directLight.direction ) > 0. ) ? lampShadow(');   // a side turned away from the lamp is dark anyway
   document.body.prepend(renderer.domElement); renderer.domElement.addEventListener('webglcontextrestored', () => location.reload());   // copies in memory are gone, so load again
   const scene = new T.Scene(); scene.background = new T.Color(0);
-  const camera = new T.PerspectiveCamera(30, 1, .05, 60), LAMP = 3.7;
+  const camera = new T.PerspectiveCamera(30, 1, .05, 90), LAMP = 3.7;
 
   // ------------------------------------------------ data
   if (!window.DecompressionStream) { load.textContent = 'Браузер слишком старый: нужен Chrome 103, Safari 16.4, Firefox 113 или новее.'; return; }
@@ -39,7 +39,7 @@
   await Promise.all([Load.small(DATA.rig), Load.small(DATA.hands), Load.small(DATA.eyes)]); const rig = new Rig(DATA.rig);
   const hairOn = { value: 0 }; let hair = null;
   const materials = {}, eyes = new Eyes(DATA.eyes, texture, rig, camera); await eyes.load(); const lashes = new Lashes(DATA.eyes, eyes, rig); scene.add(lashes.mesh);
-  const neon = new Neon(T, scene), warm = new T.Color(0xfff5ea); let glow0;
+  const hall = new Hall(T, scene), neon = new Neon(T, scene), warm = new T.Color(0xfff5ea); let glow0;
   async function part(name, bumpScale) {
     const d = DATA[name], g = new T.BufferGeometry(), [a, map, bump] = await Promise.all([Load.arrays(d), d.map && texture(d.map, true), d.bump && texture(d.bump, false, true)]); d.map = d.bump = null;
     g.setAttribute('position', new T.BufferAttribute(Load.positions(a.p, d.lo, d.hi), 3));
@@ -131,7 +131,7 @@
   const fade = document.createElement('canvas'); fade.width = fade.height = 512; const c = fade.getContext('2d'), gr = c.createRadialGradient(256, 256, 0, 256, 256, 256);
   gr.addColorStop(0, '#fff'); gr.addColorStop(.35, '#bbb'); gr.addColorStop(.7, '#333'); gr.addColorStop(1, '#000'); c.fillStyle = gr; c.fillRect(0, 0, 512, 512);
   const floor = new T.Mesh(new T.CircleGeometry(4.5, 96), new T.MeshStandardMaterial({ color: 0x17171a, roughness: .78, envMapIntensity: .05, transparent: true, alphaMap: new T.CanvasTexture(fade) }));
-  floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor); neon.floor(floor.material); Neon.small = phone;
+  floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor); neon.floor(floor.material); hall.floor(floor.material, 4.5); Neon.small = phone;
   const lamp = new T.Group(), black = new T.MeshStandardMaterial({ color: 0x1b1b1d, roughness: .5, side: T.DoubleSide, envMapIntensity: .6 });
   const shade = new T.Mesh(new T.CylinderGeometry(.09, .36, .2, 64, 1, true), black); shade.position.y = .1;
   const glow = new T.Mesh(new T.CircleGeometry(.335, 64), new T.MeshBasicMaterial({ color: new T.Color(0xffe6c4).multiplyScalar(1.6), side: T.DoubleSide })); glow.rotation.x = Math.PI / 2; glow.position.y = .015;
@@ -166,7 +166,7 @@
   function loop(now) {
     handle = requestAnimationFrame(loop); if (now - drawn < GAP) return;   // 60 frames are enough on a 120 Hz screen
     const gap = now - drawn; drawn = now; frame(now);
-    if (moving() || move || dirty > 0 || held.size || neon.k || eyes.pending(now)) calm = 0; else if (++calm > 20) { cancelAnimationFrame(handle); handle = 0; trial = null; if (scale < 2) { scale = 2; slow = 0; sharpen(); renderer.render(scene, camera); } return; }
+    if (moving() || move || dirty > 0 || held.size || neon.k || hall.on || eyes.pending(now)) calm = 0; else if (++calm > 20) { cancelAnimationFrame(handle); handle = 0; trial = null; if (scale < 2) { scale = 2; slow = 0; sharpen(); renderer.render(scene, camera); } return; }
     // sharpness follows the real frame rate: lower only on a machine that cannot keep up, full again at rest
     if (gap < 200 && calm === 0) {
       mean += (gap - mean) * .12; slow = gap > 22 ? slow + 1 : Math.max(0, slow - .25);
@@ -217,7 +217,7 @@
   const halo = {}; { const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d'), g = x.createRadialGradient(32, 32, 0, 32, 32, 32); g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(.35, 'rgba(255,255,255,.35)'); g.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = g; x.fillRect(0, 0, 64, 64); const map = new T.CanvasTexture(c); for (const [k, size] of Object.entries({ head: .55, armR: .38, armL: .38, core: .75, legL: .5, legR: .5, shoeL: .4, shoeR: .4 })) { const o = halo[k] = new T.Sprite(new T.SpriteMaterial({ map, blending: T.AdditiveBlending, depthTest: false, depthWrite: false, transparent: true, opacity: 0 })); o.scale.setScalar(size); o.renderOrder = 9; o.raycast = () => {}; scene.add(o); } }
   function halos(on) { const v = on ? sound.shine() : {}; let any = false; for (const k in halo) { const o = halo[k], w = Math.min(1, v[k] || 0) * sound.S.body.glow, m = o.material; m.opacity += (w - m.opacity) * (w > m.opacity ? .14 : .05); if (m.opacity < .004 && !w) { any = any || o.visible; o.visible = false; m.opacity = 0; continue; } any = o.visible = true; o.position.copy(rig.pos[rig.id[Sound.TIP[k]]]); neon.tint(k, m.color); } if (any) dirty = Math.max(dirty, 1); }
   function play(now) {
-    if (ph) sound.sense(rig, ph, camera, sim ? sim.energy : 0, now); halos(ph && (ph.awake || blend)); const dt = Math.min(.1, Math.max(.001, (now - litAt) / 1000)); litAt = now; if (neon.step(dt, camera, rig.pos[rig.id.pelvis], ph, sound)) dirty = Math.max(dirty, 1);
+    if (ph) sound.sense(rig, ph, camera, sim ? sim.energy : 0, now); halos(ph && (ph.awake || blend)); const dt = Math.min(.1, Math.max(.001, (now - litAt) / 1000)); litAt = now; const lit = neon.step(dt, camera, rig.pos[rig.id.pelvis], ph, sound); if (hall.step(dt, camera, neon, ph, sound) || lit) dirty = Math.max(dirty, 1);
   }
   function animate(now) {
     const dt = Math.min(.05, (now - last) / 1000); last = now; if (!moving()) { acc = 0; return; }
@@ -264,6 +264,6 @@
   if (q.has('shot')) { const v = { ...VIEWS[q.get('shot')] }; if (q.get('h')) v.h = v.w = +q.get('h'); if (q.get('t')) v.t = q.get('t').split(',').map(Number); const e = place(v, +(q.get('az') || 0), +(q.get('el') || v.el)); camera.position.copy(e.p); ctl.target.copy(e.t); if (q.get('d')) camera.position.sub(ctl.target).multiplyScalar(+q.get('d')).add(ctl.target); ctl.maxDistance = 20; ctl.enableDamping = false; document.getElementById('bar').hidden = !q.has('ui'); if (!q.has('ui')) document.getElementById('bar').style.display = 'none'; load.remove(); for (let i = 0; i < 3; i++) { dirty = 1; frame(); } }
   { const b = document.getElementById('sound'); b.onclick = () => b.setAttribute('aria-pressed', sound.toggle()); for (const n of ['pointerup', 'touchend', 'click', 'keydown']) addEventListener(n, () => { if (sound.on && sound.state === 'on' && sound.ctx.state !== 'running') sound.wake(); }, { capture: true, passive: true });   // a phone lets sound start only when the first touch ends
     document.addEventListener('visibilitychange', () => { if (document.hidden) sound.rest(.03); }); addEventListener('pagehide', () => sound.rest(.02)); sound.prepare(); }
-  casting(); warmup = 2; reveal(); dirty = 3; run(); for (const n of ['body', 'head', 'face', 'hair', 'shoeL', 'shoeR']) DATA[n] = {}; delete DATA.hands; if (q.has('gaze')) eyes.force(...q.get('gaze').split(',').map(Number)); window.VIEW = { run, lashes, get looping() { return !!handle; }, eyes, setHair, shake, resetPose, rig, get ph() { return ph; }, get sim() { return sim; }, scene, camera, ctl, renderer, go, sound, neon };
+  casting(); warmup = 2; reveal(); dirty = 3; run(); for (const n of ['body', 'head', 'face', 'hair', 'shoeL', 'shoeR']) DATA[n] = {}; delete DATA.hands; if (q.has('gaze')) eyes.force(...q.get('gaze').split(',').map(Number)); window.VIEW = { run, lashes, get looping() { return !!handle; }, eyes, setHair, shake, resetPose, rig, get ph() { return ph; }, get sim() { return sim; }, scene, camera, ctl, renderer, go, sound, neon, hall };
   if (q.has('bench')) { const gl = renderer.getContext(), px = new Uint8Array(4); for (let i = 0; i < 30; i++) { renderer.render(scene, camera); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); } const t = performance.now(); for (let i = 0; i < 60; i++) { camera.position.applyAxisAngle(new T.Vector3(0, 1, 0), .1); camera.lookAt(ctl.target); renderer.render(scene, camera); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); } console.log('BENCH ms/frame', ((performance.now() - t) / 60).toFixed(1), renderer.domElement.width + 'x' + renderer.domElement.height, 'tris', renderer.info.render.triangles); }
 })();

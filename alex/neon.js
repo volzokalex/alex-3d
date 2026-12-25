@@ -1,7 +1,7 @@
 // While a part of the body is held, two coloured lights fixed to the view take over from the lamp; the sound drives them.
 class Neon {
   static SET = {
-    strength: 1,                    // of both coloured lights
+    strength: 1.25,                    // of both coloured lights
     fadeIn: .6, fadeOut: 4,         // seconds to full colour after a grab, back to the usual light after the release
     dim: .30, dimFill: .27,         // what remains of the lamp and of the soft fill while the neon is on
     cool: 0xc3d2ff,                 // colour of the dimmed lamp
@@ -10,7 +10,7 @@ class Neon {
     aside: 1.65, behind: .55, height: 1.60,   // place of the lights around him, metres
     face: { fill: 1,                // soft frontal light on the head, comes with the neon and always from the viewer's side
             warm: 0xffe4da, from: [.30, .34, .89],   // its colour and direction seen from the camera: right, up, towards the viewer
-            rim: 1.15, pale: .36,    // coloured light on the edges of the face; how much paler it is than on the clothes
+            rim: .92, pale: .36,    // coloured light on the edges of the face; how much paler it is than on the clothes
             aside: 1.45, behind: 1.75, smooth: .7,   // the coloured lights stand further back for the face; how much of the pores is smoothed
             instead: 0xa98cff },    // replaces green on the skin
     shadow: { strength: .80, length: 1, softness: 1,   // two shadows on the floor, one from each side
@@ -88,12 +88,12 @@ class Neon {
       Object.assign(s.uniforms, { fGain: U.fGain, fEase: U.fEase, fEnv: U.fEnv, fAdd: U.fAdd, fMap: U.fMap, fMap2: U.fMap2, fM: U.fM, fS: U.fS, fSoft: U.fSoft, fMid: U.fMid });
       s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vFloor;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvFloor = (modelMatrix * vec4(position, 1.)).xyz;');
       s.fragmentShader = s.fragmentShader.replace('#include <common>', `#include <common>
-        varying vec3 vFloor; uniform vec3 fGain, fMid; uniform float fEase, fEnv, fAdd, fSoft; uniform sampler2D fMap, fMap2; uniform mat4 fM[2]; uniform vec2 fS;
+        varying vec3 vFloor; uniform vec3 fGain, fMid; uniform float fEase, fEnv, fAdd, fSoft; uniform sampler2D fMap, fMap2; uniform mat4 fM[2]; uniform vec2 fS; float fShade = 1.;
         // silhouette seen from the light, softer with the distance from his feet
         float veil(sampler2D m, mat4 M, float far) { vec4 p = M * vec4(vFloor, 1.); if (p.w <= 0.) return 0.; vec2 u = p.xy / p.w * .5 + .5; float R = (.0012 + .0060 * far) * fSoft, l = max(0., log2(R * 512. * .75)), s = 0., a0 = 6.2832 * fract(52.98 * fract(dot(gl_FragCoord.xy, vec2(.0671, .00584)))); for (int i = 0; i < 9; i++) { float a = a0 + float(i) * 2.39996, r = sqrt((float(i) + .5) / 9.) * R; vec2 w = u + r * vec2(cos(a), sin(a)); s += textureLod(m, w, l).r; } return s / 9.; }`)
         .replace('#include <lights_fragment_begin>', Neon.bare(this.T).replace(/lampShadow\( spotShadowMap\[ i \], vSpotLightCoord\[ i \] \)/, 'mix(1., $&, fEase)'))
         .replace('#include <lights_fragment_end>', '#include <lights_fragment_end>\nreflectedLight.directDiffuse *= fGain; reflectedLight.directSpecular *= fGain; reflectedLight.indirectDiffuse *= fEnv; reflectedLight.indirectSpecular *= fEnv;')
-        .replace('#include <opaque_fragment>', `if (fAdd > 0.) { float far = length(vFloor.xz - fMid.xz), hold = exp(-.20 * far); outgoingLight += vec3(fAdd) * smoothstep(.5, 2.4, far) * diffuseColor.rgb * 40.; outgoingLight *= (1. - fS.x * hold * veil(fMap, fM[0], far)) * (1. - fS.y * hold * veil(fMap2, fM[1], far)); }
+        .replace('#include <opaque_fragment>', `if (fAdd > 0.) { float far = length(vFloor.xz - fMid.xz), hold = exp(-.20 * far); outgoingLight += vec3(fAdd) * smoothstep(.5, 2.4, far) * diffuseColor.rgb * 40.; fShade = (1. - fS.x * hold * veil(fMap, fM[0], far)) * (1. - fS.y * hold * veil(fMap2, fM[1], far)); outgoingLight *= fShade; }
         #include <opaque_fragment>`); };
     mat.customProgramCacheKey = () => 'floor';
   }
