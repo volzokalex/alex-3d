@@ -39,6 +39,7 @@
   await Promise.all([Load.small(DATA.rig), Load.small(DATA.hands), Load.small(DATA.eyes)]); const rig = new Rig(DATA.rig);
   const hairOn = { value: 0 }; let hair = null;
   const materials = {}, eyes = new Eyes(DATA.eyes, texture, rig, camera); await eyes.load(); const lashes = new Lashes(DATA.eyes, eyes, rig); scene.add(lashes.mesh);
+  const neon = new Neon(T, scene), warm = new T.Color(0xfff5ea); let glow0;
   async function part(name, bumpScale) {
     const d = DATA[name], g = new T.BufferGeometry(), [a, map, bump] = await Promise.all([Load.arrays(d), d.map && texture(d.map, true), d.bump && texture(d.bump, false, true)]); d.map = d.bump = null;
     g.setAttribute('position', new T.BufferAttribute(Load.positions(a.p, d.lo, d.hi), 3));
@@ -59,12 +60,12 @@
           s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float under; varying float vUnder; uniform float hairOn;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvUnder = under * hairOn; transformed -= normalize(position - vec3(.001, 1.7155, .015)) * vUnder * .008;');
           s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vUnder;').replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, vec3(.021, .012, .008), .9 * vUnder);').replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.specularColor *= 1. - vUnder; material.specularF90 *= 1. - vUnder; material.roughness = mix(material.roughness, 1., vUnder);');
         }
-        if (name === 'face') eyes.patch(s);
+        if (name === 'face') eyes.patch(s); if (name === 'face' || name === 'head') neon.skin(s, name === 'face');
         rig.patch(s);
         void (0);   // keep black fabric black
       };
     }
-    materials[name] = m;
+    materials[name] = m; if (name === 'face' || name === 'head') neon.skins.push([m, bumpScale]);
     const o = new T.Mesh(g, m); o.castShadow = o.receiveShadow = true;
     if (a.u) g.setAttribute('under', new T.BufferAttribute(a.u, 1, true));
     if (d.place) g.applyMatrix4(new T.Matrix4().fromArray(d.place));
@@ -123,14 +124,14 @@
   // The face scan already contains its own shadows, so the lamp steps back in close-ups and the soft fill takes over.
   function mood() {
     const near = Math.max(0, Math.min(1, (2.6 - camera.position.distanceTo(ctl.target)) / 1.5)) * Math.max(0, Math.min(1, (ctl.target.y - 1.2) / .4)), k = near * near * (3 - 2 * near);
-    lamps.forEach(l => { l.intensity = 19 / N * (1 - .55 * k); }); scene.environmentIntensity = 1.35 + .75 * k;
+    const S = Neon.SET, n = neon.k; lamps.forEach(l => { l.intensity = 19 / N * (1 - .55 * k) * (1 - (1 - S.dim) * n); if (n || l.tinted) { l.color.copy(warm).lerp(neon.lamp, n); l.tinted = n > 0; } }); scene.environmentIntensity = (1.35 + .75 * k) * (1 - (1 - S.dimFill) * n); if (n || glow.tinted) { glow.material.color.copy(glow0).multiplyScalar(1 - .6 * n); glow.tinted = n > 0; } { const l = lamps[0], g = 1 / (1 - (1 - S.dim) * n), U = neon.u; U.fGain.value.set(warm.r / l.color.r * g, warm.g / l.color.g * g, warm.b / l.color.b * g); U.fEase.value = 1 - .45 * n; U.fEnv.value = 1 / (1 - (1 - S.dimFill) * n); for (const [m, b] of neon.skins) m.bumpScale = b * (1 - S.face.smooth * n); }
   }
 
   // ------------------------------------------------ room
   const fade = document.createElement('canvas'); fade.width = fade.height = 512; const c = fade.getContext('2d'), gr = c.createRadialGradient(256, 256, 0, 256, 256, 256);
   gr.addColorStop(0, '#fff'); gr.addColorStop(.35, '#bbb'); gr.addColorStop(.7, '#333'); gr.addColorStop(1, '#000'); c.fillStyle = gr; c.fillRect(0, 0, 512, 512);
   const floor = new T.Mesh(new T.CircleGeometry(4.5, 96), new T.MeshStandardMaterial({ color: 0x17171a, roughness: .78, envMapIntensity: .05, transparent: true, alphaMap: new T.CanvasTexture(fade) }));
-  floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor);
+  floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor); neon.floor(floor.material); Neon.small = phone;
   const lamp = new T.Group(), black = new T.MeshStandardMaterial({ color: 0x1b1b1d, roughness: .5, side: T.DoubleSide, envMapIntensity: .6 });
   const shade = new T.Mesh(new T.CylinderGeometry(.09, .36, .2, 64, 1, true), black); shade.position.y = .1;
   const glow = new T.Mesh(new T.CircleGeometry(.335, 64), new T.MeshBasicMaterial({ color: new T.Color(0xffe6c4).multiplyScalar(1.6), side: T.DoubleSide })); glow.rotation.x = Math.PI / 2; glow.position.y = .015;
@@ -160,12 +161,12 @@
     const d = camera.position.distanceTo(ctl.target); ctl.maxPolarAngle = q.has('flat') ? Math.PI : Math.acos(Math.max(-1, Math.min(1, (.05 - ctl.target.y) / d))); ctl.minPolarAngle = .12;
   }
   // The loop runs only while something changes: any input starts it, and it stops by itself a moment after the last change. A hidden tab stops it at once.
-  let handle = 0, calm = 0, drawn = 0, slow = 0, trial = null, keep = 0, usual = 1e9; const GAP = 1000 / 60 - 3;
+  let warmup = 2, handle = 0, calm = 0, drawn = 0, slow = 0, trial = null, keep = 0, usual = 1e9; const GAP = 1000 / 60 - 3;
   function run() { calm = 0; if (!handle && !document.hidden && started) { last = performance.now(); handle = requestAnimationFrame(loop); } }
   function loop(now) {
     handle = requestAnimationFrame(loop); if (now - drawn < GAP) return;   // 60 frames are enough on a 120 Hz screen
     const gap = now - drawn; drawn = now; frame(now);
-    if (moving() || move || dirty > 0 || held.size || eyes.pending(now)) calm = 0; else if (++calm > 20) { cancelAnimationFrame(handle); handle = 0; trial = null; if (scale < 2) { scale = 2; slow = 0; sharpen(); renderer.render(scene, camera); } return; }
+    if (moving() || move || dirty > 0 || held.size || neon.k || eyes.pending(now)) calm = 0; else if (++calm > 20) { cancelAnimationFrame(handle); handle = 0; trial = null; if (scale < 2) { scale = 2; slow = 0; sharpen(); renderer.render(scene, camera); } return; }
     // sharpness follows the real frame rate: lower only on a machine that cannot keep up, full again at rest
     if (gap < 200 && calm === 0) {
       mean += (gap - mean) * .12; slow = gap > 22 ? slow + 1 : Math.max(0, slow - .25);
@@ -184,10 +185,10 @@
       // travel around the figure instead of through it
       const o0 = move.p0.clone().sub(move.t0), o1 = move.p.clone().sub(move.t), s0 = new T.Spherical().setFromVector3(o0), s1 = new T.Spherical().setFromVector3(o1); let dt = s1.theta - s0.theta; dt = Math.atan2(Math.sin(dt), Math.cos(dt));
       ctl.target.lerpVectors(move.t0, move.t, e); camera.position.setFromSphericalCoords(s0.radius * Math.pow(s1.radius / s0.radius, e), s0.phi + (s1.phi - s0.phi) * e, s0.theta + dt * e).add(ctl.target); if (k === 1) move = null; dirty = 3; }
-    limits(); ctl.update();
+    if (started) play(now || performance.now()); limits(); ctl.update();
     const tnow = performance.now();
     const looks = eyes.update(tnow);
-    if (dirty > 0) { mood(); thin(); renderer.render(scene, camera); dirty--; } else if (looks) glance();
+    if (dirty > 0) { mood(); thin(); if (neon.k || warmup) neon.silhouettes(renderer, scene, warmup || neon.k < .1); renderer.render(scene, camera); dirty--; if (warmup && !--warmup) { for (const k in halo) halo[k].visible = false; } } else if (looks) glance();
   }
   // Only the gaze moved: redraw the small rectangle around the eyes, or nothing when they are out of sight.
   const eyeBox = [], corner = new T.Vector3(); for (const x of [-.056, .054]) for (const y of [-.020, .022]) for (const z of [.055, .118]) eyeBox.push([eyes.mid.x + x, eyes.mid.y + y, z]);
@@ -210,14 +211,22 @@
   let ph = null, acc = 0, last = 0, blend = null, lampTurn = 0; const DT = 1 / 120;
   function tick() { if (ph.awake) { ph.step(); ph.step(); rig.loosen(DT); ph.read(); } rig.matrix('head', headM.value); if (sim && hair.visible) sim.step(DT, headM.value.elements); }
   const moving = () => ph && (ph.awake || blend || (sim && hair.visible && !(sim.still > .4)));
+  // the body plays: sound.js gets its movement once per frame, the lamp answers the notes a little while he moves
+  const sound = new Sound(); let litAt = 0; glow0 = glow.material.color.clone();
+  // a faint light where the sound comes from; it swells and fades slowly, so quick notes melt into one glow
+  const halo = {}; { const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d'), g = x.createRadialGradient(32, 32, 0, 32, 32, 32); g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(.35, 'rgba(255,255,255,.35)'); g.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = g; x.fillRect(0, 0, 64, 64); const map = new T.CanvasTexture(c); for (const [k, size] of Object.entries({ head: .55, armR: .38, armL: .38, core: .75, legL: .5, legR: .5, shoeL: .4, shoeR: .4 })) { const o = halo[k] = new T.Sprite(new T.SpriteMaterial({ map, blending: T.AdditiveBlending, depthTest: false, depthWrite: false, transparent: true, opacity: 0 })); o.scale.setScalar(size); o.renderOrder = 9; o.raycast = () => {}; scene.add(o); } }
+  function halos(on) { const v = on ? sound.shine() : {}; let any = false; for (const k in halo) { const o = halo[k], w = Math.min(1, v[k] || 0) * sound.S.body.glow, m = o.material; m.opacity += (w - m.opacity) * (w > m.opacity ? .14 : .05); if (m.opacity < .004 && !w) { any = any || o.visible; o.visible = false; m.opacity = 0; continue; } any = o.visible = true; o.position.copy(rig.pos[rig.id[Sound.TIP[k]]]); neon.tint(k, m.color); } if (any) dirty = Math.max(dirty, 1); }
+  function play(now) {
+    if (ph) sound.sense(rig, ph, camera, sim ? sim.energy : 0, now); halos(ph && (ph.awake || blend)); const dt = Math.min(.1, Math.max(.001, (now - litAt) / 1000)); litAt = now; if (neon.step(dt, camera, rig.pos[rig.id.pelvis], ph, sound)) dirty = Math.max(dirty, 1);
+  }
   function animate(now) {
     const dt = Math.min(.05, (now - last) / 1000); last = now; if (!moving()) { acc = 0; return; }
     acc += dt; const t0 = performance.now(); for (let k = 0; k < 6 && acc >= DT; k++) { tick(); acc -= DT; if (performance.now() - t0 > 22) break; } if (acc >= DT) acc = 0;   // a slow machine sees slow motion, never a growing backlog
     if (!held.size && !blend && (!ph.awake || ph.alone > 7) && ph.error() > 5e-4) resetPose();   // nothing is held: always finish exactly in the stance
-    if (blend) { const k = Math.min(1, Math.max(0, (now - blend.t) / blend.T)), e = k * k * (3 - 2 * k); ph.read(); rig.ease(blend, 1 - e); if (k === 1) blend = null; }
+    if (blend) { const k = Math.min(1, Math.max(0, (now - blend.t) / blend.T)), e = k * k * (3 - 2 * k); const free = !held.size && !ph.grabs.size && !ph.push.length; if (free) ph.reset(); ph.read(); rig.ease(blend, 1 - e); if (k === 1) { blend = null; if (free) ph.awake = false; } }   // the stance itself is the end: asleep, not sagging and reset again
     if (sim) { sim.write(); guideTex.value.needsUpdate = true; } lamps[lampTurn++ % lamps.length].shadow.needsUpdate = true; away = ph.error() > .02; dirty = Math.max(dirty, 1);
   }
-  function shake() { if (ph) ph.shake(); run(); }
+  function shake() { if (ph) ph.shake(); sound.shake(); neon.next(); run(); }
   function resetPose() { if (!ph) return; blend = { t: performance.now(), T: 320 + 900 * Math.min(1, ph.error()), ...rig.local() }; held.clear(); ph.reset(); run(); }
   // grabbing: a drag that starts on the body pulls it, a drag on empty space orbits, two fingers always zoom
   const held = new Map(), cv = renderer.domElement, caster = new T.Raycaster(), ndc = new T.Vector2(), plane = new T.Plane(), hitP = new T.Vector3(), nrmP = new T.Vector3(); let replay = false;
@@ -226,7 +235,7 @@
     if (replay || !ph || e.button > 0) return;
     if (e.pointerType === 'touch' && held.size) { const [id, g] = [...held][0]; held.clear(); ph.release(id); replay = true; cv.dispatchEvent(new PointerEvent('pointerdown', { pointerId: id, pointerType: 'touch', clientX: g.x, clientY: g.y, button: 0, buttons: 1, bubbles: true })); replay = false; return; }
     const r = aim(e), h = ph.pick(r.origin, r.direction); if (!h) return;
-    e.stopImmediatePropagation(); e.preventDefault(); move = null; ph.grab(e.pointerId, h.bone, h.point); held.set(e.pointerId, { p: h.point.clone(), x: e.clientX, y: e.clientY }); try { cv.setPointerCapture(e.pointerId); } catch {} cv.style.cursor = 'grabbing';
+    e.stopImmediatePropagation(); e.preventDefault(); move = null; ph.grab(e.pointerId, h.bone, h.point); sound.grab(h.name, ndc.x); held.set(e.pointerId, { p: h.point.clone(), x: e.clientX, y: e.clientY }); try { cv.setPointerCapture(e.pointerId); } catch {} cv.style.cursor = 'grabbing';
   }, true);
   cv.addEventListener('pointermove', e => {
     const g = held.get(e.pointerId); if (!g) { if (e.pointerType === 'mouse' && !e.buttons && ph) { const r = aim(e); cv.style.cursor = ph.pick(r.origin, r.direction) ? 'grab' : 'default'; } return; }
@@ -236,8 +245,8 @@
   // the gaze follows the pointer and comes home after a pause
   addEventListener('pointermove', e => { aim(e); eyes.look(ndc.x, ndc.y, performance.now()); }, true); addEventListener('pointerdown', e => { aim(e); eyes.look(ndc.x, ndc.y, performance.now()); }, true);
   for (const n of ['pointerup', 'pointercancel']) addEventListener(n, e => { if (e.pointerType !== 'mouse') eyes.home(); }, true); document.documentElement.addEventListener('pointerleave', () => { eyes.home(); run(); }); addEventListener('blur', () => { eyes.home(); run(); });
-  const drop = e => { if (!held.has(e.pointerId)) return; e.stopImmediatePropagation(); held.delete(e.pointerId); ph.release(e.pointerId); cv.style.cursor = 'grab'; }; cv.addEventListener('pointerup', drop, true); for (const n of ['pointercancel', 'lostpointercapture']) cv.addEventListener(n, drop, true);
-  const dropAll = () => { held.clear(); if (ph) ph.releaseAll(); cv.style.cursor = 'default'; }; addEventListener('blur', dropAll); addEventListener('pagehide', dropAll); document.addEventListener('visibilitychange', () => { if (document.hidden) dropAll(); }); document.documentElement.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') dropAll(); });
+  const drop = e => { if (!held.has(e.pointerId)) return; e.stopImmediatePropagation(); held.delete(e.pointerId); const was = ph.grabs.get(e.pointerId); ph.release(e.pointerId); if (was) sound.release(was.name); cv.style.cursor = 'grab'; }; cv.addEventListener('pointerup', drop, true); for (const n of ['pointercancel', 'lostpointercapture']) cv.addEventListener(n, drop, true);
+  const dropAll = () => { held.clear(); if (ph) { const g = [...ph.grabs.values()]; ph.releaseAll(); g.forEach(x => sound.release(x.name)); } cv.style.cursor = 'default'; }; addEventListener('blur', dropAll); addEventListener('pagehide', dropAll); document.addEventListener('visibilitychange', () => { if (document.hidden) dropAll(); }); document.documentElement.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') dropAll(); });
   document.getElementById('shake').onclick = shake; document.getElementById('reset').onclick = resetPose;
   const POSES = {   // degrees: x forward/back, y twist, z sideways
     hang: { upperL: [0, 0, -34], upperR: [0, 0, 34], foreL: [0, 0, -14], foreR: [0, 0, 14] },
@@ -248,10 +257,13 @@
     back: { thighR: [20, 0, 0], shinR: [80, 0, 0], footR: [25, 0, 0], toeR: [-35, 0, 0], neck: [0, 25, 0], head: [10, 30, 0], upperL: [0, 0, -34], upperR: [0, 0, 34] },
     side: { spine1: [0, 0, 12], spine2: [0, 0, 12], chest: [0, 12, 12], neck: [0, 0, 15], head: [0, 0, 10], thighR: [0, 0, -35], upperL: [0, 0, -34], upperR: [0, 0, 34] } };
   if (q.has('pose')) { const l = {}; for (const [k, a] of Object.entries(POSES[q.get('pose')])) l[k] = new T.Quaternion().setFromEuler(new T.Euler(...a.map(v => v * Math.PI / 180))); rig.fk(l); rig.matrix('head', headM.value); for (let i = 0; i < 400; i++) sim.step(DT, headM.value.elements); sim.write(); guideTex.value.needsUpdate = true; renderer.shadowMap.needsUpdate = true; }
+  const casting = () => { const l = []; scene.traverse(o => { if (o.isMesh && o.castShadow && o.name !== 'hair') l.push(o); }); neon.casters(l, s => rig.patch(s)); }; casting();
   const reveal = () => { started = true; load.classList.add('off'); }; if (!q.has('shot') && !q.has('pose')) { rig.fk({}); rig.matrix('head', headM.value); for (let i = 0; i < 3; i++) { dirty = 1; frame(); } reveal(); await new Promise(r => requestAnimationFrame(() => setTimeout(r))); }   // the picture first, the physics right after it
   if (!q.has('pose') && window.JOLT) try { ph = new Physics(await JOLT, rig, DATA.rig.hull); rig.matrix('head', headM.value); for (let i = 0; i < 12; i++) sim.step(DT, headM.value.elements); sim.write(); guideTex.value.needsUpdate = true; } catch (e) { console.error('physics unavailable', e); rig.fk({}); }
   renderer.shadowMap.autoUpdate = true; lamps.forEach(l => { l.shadow.autoUpdate = false; l.shadow.needsUpdate = true; });
   if (q.has('shot')) { const v = { ...VIEWS[q.get('shot')] }; if (q.get('h')) v.h = v.w = +q.get('h'); if (q.get('t')) v.t = q.get('t').split(',').map(Number); const e = place(v, +(q.get('az') || 0), +(q.get('el') || v.el)); camera.position.copy(e.p); ctl.target.copy(e.t); if (q.get('d')) camera.position.sub(ctl.target).multiplyScalar(+q.get('d')).add(ctl.target); ctl.maxDistance = 20; ctl.enableDamping = false; document.getElementById('bar').hidden = !q.has('ui'); if (!q.has('ui')) document.getElementById('bar').style.display = 'none'; load.remove(); for (let i = 0; i < 3; i++) { dirty = 1; frame(); } }
-  reveal(); dirty = 3; run(); for (const n of ['body', 'head', 'face', 'hair', 'shoeL', 'shoeR']) DATA[n] = {}; delete DATA.hands; if (q.has('gaze')) eyes.force(...q.get('gaze').split(',').map(Number)); window.VIEW = { run, lashes, get looping() { return !!handle; }, eyes, setHair, shake, resetPose, rig, get ph() { return ph; }, get sim() { return sim; }, scene, camera, ctl, renderer, go };
+  { const b = document.getElementById('sound'); b.onclick = () => b.setAttribute('aria-pressed', sound.toggle()); for (const n of ['pointerup', 'touchend', 'click', 'keydown']) addEventListener(n, () => { if (sound.on && sound.state === 'on' && sound.ctx.state !== 'running') sound.wake(); }, { capture: true, passive: true });   // a phone lets sound start only when the first touch ends
+    document.addEventListener('visibilitychange', () => { if (document.hidden) sound.rest(.03); }); addEventListener('pagehide', () => sound.rest(.02)); sound.prepare(); }
+  casting(); warmup = 2; reveal(); dirty = 3; run(); for (const n of ['body', 'head', 'face', 'hair', 'shoeL', 'shoeR']) DATA[n] = {}; delete DATA.hands; if (q.has('gaze')) eyes.force(...q.get('gaze').split(',').map(Number)); window.VIEW = { run, lashes, get looping() { return !!handle; }, eyes, setHair, shake, resetPose, rig, get ph() { return ph; }, get sim() { return sim; }, scene, camera, ctl, renderer, go, sound, neon };
   if (q.has('bench')) { const gl = renderer.getContext(), px = new Uint8Array(4); for (let i = 0; i < 30; i++) { renderer.render(scene, camera); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); } const t = performance.now(); for (let i = 0; i < 60; i++) { camera.position.applyAxisAngle(new T.Vector3(0, 1, 0), .1); camera.lookAt(ctl.target); renderer.render(scene, camera); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); } console.log('BENCH ms/frame', ((performance.now() - t) / 60).toFixed(1), renderer.domElement.width + 'x' + renderer.domElement.height, 'tris', renderer.info.render.triangles); }
 })();
