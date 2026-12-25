@@ -65,20 +65,20 @@ class Neon {
     this.eyes.forEach((c, i) => { const a = this.az + H.drift * Math.PI / 180 * Math.sin(this.time * (i ? .37 : .29) + i * 2), rx = Math.cos(a), rz = Math.sin(a), s = i ? 1 : -1; c.position.set(middle.x + rx * s * 2.15 + rz * 1.9, 3.55 - .55 * this.pull * H.length - .5 * (H.length - 1), middle.z + rz * s * 2.15 - rx * 1.9); c.lookAt(middle.x, .92, middle.z); c.updateMatrixWorld(); U.fM.value[i].copy(c.projectionMatrix).multiply(c.matrixWorldInverse); });
     U.fMid.value.copy(middle); U.fSoft.value = H.softness; const d = H.strength * k * (.72 + .28 * this.pull); U.fS.value.set(d * (.88 + .12 * this.open), d * (.88 + .12 * this.pulse)); U.fAdd.value = H.reach * k;
   }
-  /** Skin of the head: no direct side lights, but pale rims at the edges and a soft light from the viewer; the middle of the face stays clean. */
+  /** Skin of the head (face: true, false for the back of the head) and of the hands ('hand'): no direct side lights, but pale rims at the edges and a soft light from the viewer; the middle of the face stays clean. */
   skin(s, face) {
     Object.assign(s.uniforms, { nOn: this.u.nOn, nPos: this.u.nPos, nCol: this.u.nCol, nDir: this.u.nDir, nWarm: this.u.nWarm });
     s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying float vTall;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvTall = position.y;');
     s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vTall; uniform float nOn; uniform vec3 nPos[2], nCol[2], nDir, nWarm;').replace('#include <lights_fragment_begin>', Neon.bare(this.T)).replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
-      if (nOn > 0.) { vec3 nN = normalize(mix(normal, nonPerturbedNormal, .7)), nD = BRDF_Lambert(material.diffuseColor); float nEdge = ${face ? 'smoothstep(24., 58., abs(vEye.x))' : '1.'};
+      if (nOn > 0.) { ${face === 'hand' ? 'float nY = dot(diffuseColor.rgb, vec3(.2126, .7152, .0722)); material.diffuseColor = mix(material.diffuseColor, vec3(nY) * (1. - metalnessFactor), .22 * nOn);' : ''} vec3 nN = normalize(mix(normal, nonPerturbedNormal, .7)), nD = BRDF_Lambert(material.diffuseColor); float nEdge = ${face === true ? 'smoothstep(24., 58., abs(vEye.x))' : '1.'};
         // the scan of the head contains the collar: cloth is lit like the rest of the clothes
         vec3 tone = diffuseColor.rgb; float skin = ${face ? '1.' : 'max(smoothstep(1.575, 1.61, vTall), smoothstep(.30, .55, (tone.r - tone.b) / (tone.r + .004)) * smoothstep(.02, .06, tone.r))'};
         #if NUM_POINT_LIGHTS > 1
         if (skin < 1.) for (int i = 0; i < 2; i++) { vec3 d = pointLights[i].position + vViewPosition; float q = dot(d, d); reflectedLight.directDiffuse += (1. - skin) * pointLights[i].color * max(dot(normal, d / sqrt(q)), 0.) / q * nD; }
         #endif
-        for (int i = 0; i < 2; i++) { vec3 d = nPos[i] + vViewPosition; float q = dot(d, d), c = clamp((dot(nN, d / sqrt(q)) + .22) / 1.22, 0., 1.); reflectedLight.directDiffuse += nCol[i] * (skin * c * c * nEdge / q) * nD; }
-        float b = clamp((dot(nN, nDir) + .5) / 1.5, 0., 1.); reflectedLight.directDiffuse += nWarm * (b * skin) * nD;
-        ${face ? 'reflectedLight.directSpecular += nWarm * eyeIn * .22 * pow(max(dot(normalize(nDir + normalize(vViewPosition)), normal), 0.), 420.);' : ''} }`);
+        for (int i = 0; i < 2; i++) { vec3 d = ${face === 'hand' ? 'pointLights[i].position' : 'nPos[i]'} + vViewPosition; float q = dot(d, d), c = clamp((dot(nN, d / sqrt(q)) + .22) / 1.22, 0., 1.); reflectedLight.directDiffuse += nCol[i] * (skin * c * c * nEdge${face === 'hand' ? ' * .85' : ''} / q) * nD; }
+        float b = clamp((dot(nN, nDir) + .5) / 1.5, 0., 1.); reflectedLight.directDiffuse += nWarm * (b * skin${face === 'hand' ? ' * .55' : ''}) * nD;
+        ${face === true ? 'reflectedLight.directSpecular += nWarm * eyeIn * .22 * pow(max(dot(normalize(nDir + normalize(vViewPosition)), normal), 0.), 420.);' : ''} }`);
   }
   /** Light loop of the renderer without the coloured point lights. */
   static bare(T) { return T.ShaderChunk.lights_fragment_begin.replace(/#if \( NUM_POINT_LIGHTS > 0 \) && defined\( RE_Direct \)/, '#if 0'); }

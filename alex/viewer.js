@@ -199,7 +199,7 @@
     const off = away || to.y > .5 || to.y < -.2 ? [] : quiet.filter(o => o.visible); off.forEach(o => { o.visible = false; }); renderer.setScissor(X0, Y0, X1 - X0, Y1 - Y0); renderer.setScissorTest(true); renderer.render(scene, camera); renderer.setScissorTest(false); off.forEach(o => { o.visible = true; });
   }
   eyes.wake = run; size();
-  try { await Promise.all([part('body', .5), part('head', .3), part('face', .22), part('shoeL', .4).then(() => part('shoeR')), strands().then(o => { hair = o; })]); const hands = makeHands(rig, bytes); hands.forEach(o => Load.free(o.geometry)); scene.add(...hands); quiet = [...hands, ...['body', 'shoeL', 'shoeR'].map(n => scene.getObjectByName(n))]; }
+  try { await Promise.all([part('body', .5), part('head', .3), part('face', .22), part('shoeL', .4).then(() => part('shoeR')), strands().then(o => { hair = o; })]); const hands = makeHands(rig, bytes, neon); hands.forEach(o => Load.free(o.geometry)); scene.add(...hands); quiet = [...hands, ...['body', 'shoeL', 'shoeR'].map(n => scene.getObjectByName(n))]; }
   catch (e) { load.textContent = 'Не удалось загрузить модель. Проверь, что рядом лежит папка data.'; console.error(e); return; }
   go('full', true); renderer.shadowMap.needsUpdate = true; setHair(q.has('hair') ? q.get('hair') !== '0' : HAIR_LAYER);
   if (q.has('flat')) {   // inspection mode: bright background, no lighting (flat=clay shades the bare geometry)
@@ -209,8 +209,8 @@
   }
   // ------------------------------------------------ body physics and hair, fixed step
   let ph = null, acc = 0, last = 0, blend = null, lampTurn = 0; const DT = 1 / 120;
-  function tick() { if (ph.awake) { ph.step(); ph.step(); rig.loosen(DT); ph.read(); } rig.matrix('head', headM.value); if (sim && hair.visible) sim.step(DT, headM.value.elements); }
-  const moving = () => ph && (ph.awake || blend || (sim && hair.visible && !(sim.still > .4)));
+  function tick() { const loose = ph.awake || blend || rig.restless; if (ph.awake) { ph.step(); ph.step(); } if (loose) { rig.loosen(DT, ph.grabs); if (ph.awake) ph.read(); else rig.upload(); } rig.matrix('head', headM.value); if (sim && hair.visible) sim.step(DT, headM.value.elements); }
+  const moving = () => ph && (ph.awake || blend || rig.restless || (sim && hair.visible && !(sim.still > .4)));
   // the body plays: sound.js gets its movement once per frame, the lamp answers the notes a little while he moves
   const sound = new Sound(); let litAt = 0; glow0 = glow.material.color.clone();
   // a faint light where the sound comes from; it swells and fades slowly, so quick notes melt into one glow
