@@ -16,7 +16,7 @@ class Rig {
   ease(a, w) { const b = this.local(); this.pos[0].lerp(a.p, w); this.bones.forEach((o, i) => { const r = b.q[i].slerp(a.q[i], w), p = o.parent; if (p < 0) this.rot[i].copy(r); else { this.rot[i].copy(this.rot[p]).multiply(r); this.pos[i].copy(this.off[i]).applyQuaternion(this.rot[p]).add(this.pos[p]); } }); this.upload(); }
   /** How loose fingers move. Bend goes from -1 (open) over 0 (relaxed) to 1 (fist). Order: thumb, index, middle, ring, little finger. */
   static FINGERS = { beat: [11, 14, 13, 12, 11.5], damp: .42,   // own swing of each finger, radians per second; how soon it stops
-    gain: [.55, .85, 1, 1.1, 1.25], heavy: .017,                // how much each one gives way; bend per m/s2 of the hand
+    gain: [.80, .90, 1, 1.1, 1.25], heavy: .017,                // how much each one gives way; bend per m/s2 of the hand
     delay: [.045, .06],                                         // seconds the middle and the last joint are behind
     grip: .42, fast: [1.0, 3.6],                                // closing on a fast pull, between these speeds in m/s
     held: .16, sway: .007 };                                    // closing while the hand itself is pulled; sideways swing, radians per m/s2
@@ -33,7 +33,7 @@ class Rig {
     for (const k of ['L', 'R']) {
       const i = this.id['hand' + k], s = this.loose[k], R = this.rot[i], p = s.now.copy(this.off[this.id['Middle1' + k]]).applyQuaternion(R).add(this.pos[i]); if (!s.old) { s.old = p.clone(); s.vel = new T.Vector3(); s.acc = new T.Vector3(); }
       const v = s.tmp.copy(p).sub(s.old).divideScalar(dt); s.old.copy(p); if (v.length() > 25) v.set(0, 0, 0); const w = 1 - Math.exp(-dt / .018); s.was.copy(s.vel); s.vel.lerp(v, w); s.acc.lerp(s.was.sub(s.vel).divideScalar(-dt), w);
-      const back = s.dir.copy(s.back).applyQuaternion(R), push = Math.max(-34, Math.min(34, s.acc.dot(back) + 9.8 * (back.y - (s.level ??= back.y)))), speed = s.vel.length(), t = Math.max(0, Math.min(1, (speed - F.fast[0]) / (F.fast[1] - F.fast[0]))); let held = 0; if (grabs) for (const g of grabs.values()) if (g.name === 'hand' + k) held = F.held * (1 + Math.min(1.5, g.target.distanceTo(g.from) * 3));
+      const back = s.dir.copy(s.back).applyQuaternion(R), push = Math.max(-34, Math.min(34, s.acc.dot(back) + 9.8 * (back.y - (s.level ??= back.y)))), speed = s.vel.length(), t = Math.max(0, Math.min(1, (speed - F.fast[0]) / (F.fast[1] - F.fast[0]))); let held = s.calm || 0; if (grabs) for (const g of grabs.values()) if (g.name === 'hand' + k) held = F.held * (1 + Math.min(1.5, g.target.distanceTo(g.from) * 3));
       const want = F.grip * t * t * (3 - 2 * t) + held; s.want += (want - s.want) * (1 - Math.exp(-dt / (want > s.want ? .07 : .28)));
       for (let f = 0; f < 5; f++) { const b = F.beat[f], j = f * 3; s.v[f] += dt * (b * b * (s.want * F.gain[f] + F.heavy * F.gain[f] * push - s.bend[j]) - 2 * F.damp * b * s.v[f]); let a = s.bend[j] + s.v[f] * dt; if (a > .95 || a < -.9) { a = Math.max(-.9, Math.min(.95, a)); s.v[f] *= -.2; } s.bend[j] = a; for (const n of [1, 2]) s.bend[j + n] += (s.bend[j + n - 1] - s.bend[j + n]) * (1 - Math.exp(-dt / F.delay[n - 1])); most = Math.max(most, Math.abs(a), Math.abs(s.bend[j + 2]), Math.abs(s.v[f]) * .1); }
       const side = Math.max(-25, Math.min(25, s.acc.dot(s.dir.copy(s.across).applyQuaternion(R)))); s.sv += dt * (150 * (F.sway * side - s.sway) - 11 * s.sv); s.sway = Math.max(-.14, Math.min(.14, s.sway + s.sv * dt)); most = Math.max(most, Math.abs(s.sway), s.want);
@@ -41,7 +41,7 @@ class Rig {
     this.restless = most > .004; if (!this.restless) for (const s of Object.values(this.loose)) { s.want = s.sway = s.sv = 0; s.bend.fill(0); s.v.fill(0); }
   }
   upload() {
-    this.fingers();
+    if (this.hold) { this.due = true; return; } this.fingers();
     const u = this.uniform.value, t = new THREE.Vector3();
     for (let i = 0; i < this.n; i++) { const q = this.rot[i]; t.copy(this.rest[i]).applyQuaternion(q).negate().add(this.pos[i]); u[i * 2].set(q.x, q.y, q.z, q.w); u[i * 2 + 1].set(.5 * (t.x * q.w + t.y * q.z - t.z * q.y), .5 * (-t.x * q.z + t.y * q.w + t.z * q.x), .5 * (t.x * q.y - t.y * q.x + t.z * q.w), -.5 * (t.x * q.x + t.y * q.y + t.z * q.z)); }
   }

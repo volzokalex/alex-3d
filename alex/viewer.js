@@ -3,45 +3,80 @@
   const T = THREE, q = new URLSearchParams(location.search), load = document.getElementById('load');
   let renderer;
   try { renderer = new T.WebGLRenderer({ antialias: true, powerPreference: 'high-performance', preserveDrawingBuffer: true }); }   // the picture stays, so a moving gaze redraws only the eyes
-  catch (e) { load.textContent = 'Браузер не смог включить 3D-графику (WebGL).'; return; }
-  renderer.toneMapping = T.NeutralToneMapping; renderer.toneMappingExposure = 1.0;
+  catch (e) { load.textContent = 'This browser could not start 3D graphics (WebGL).'; return; }
+  renderer.debug.checkShaderErrors = !BOOT.lite; renderer.toneMapping = T.NeutralToneMapping; renderer.toneMappingExposure = 1.0;
   renderer.shadowMap.enabled = true; renderer.shadowMap.type = T.PCFSoftShadowMap; renderer.shadowMap.autoUpdate = false;
   // One lamp with a real penumbra: a short search finds what blocks the light, the blur grows with its distance. One map and ~20 reads per pixel instead of six maps and ~130.
-  T.ShaderChunk.shadowmap_pars_fragment = T.ShaderChunk.shadowmap_pars_fragment.replace('float getShadow(', `
-    float lampDepth(float d) { return 4.8 / (6. - d * 5.2); }   // metres from the lamp, near .8, far 6
-    float lampShadow(sampler2D map, vec4 c) {
+  const spiral = (n, f) => Array.from({ length: n }, (_, i) => { const r = Math.sqrt((i + .5) / n), a = i * 2.39996; return f((r * Math.cos(a)).toFixed(6), (r * Math.sin(a)).toFixed(6), r.toFixed(6)); }).join('\n      ');
+  const lampText = Environment.lampText = (name, few, fine, own = {}) => `
+    float ${name}(sampler2D map, vec4 c) {
       vec3 p = c.xyz / c.w; if (p.x < 0. || p.x > 1. || p.y < 0. || p.y > 1. || p.z > 1.) return 1.;
-      const float R = .22, W = 1.0926; float z = lampDepth(p.z), turn = 6.2832 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715)))), sum = 0., n = 0.;
-      float reach = clamp(R * (z - 1.75) / (z * 1.75) / W, .006, .05);
-      for (int i = 0; i < 6; i++) { float r = sqrt((float(i) + .5) / 6.) * reach, a = float(i) * 2.39996 + turn, s = lampDepth(unpackRGBAToDepth(texture2D(map, p.xy + r * vec2(cos(a), sin(a))))); if (s < z - .008 - r * z * .9) { sum += s; n += 1.; } }
-      if (n == 0.) return 1.; float b = sum / n, w = clamp(R * (z - b) / (z * b) / W, .0011, reach), lit = 0.;
-      for (int i = 0; i < 14; i++) { float r = sqrt((float(i) + .5) / 14.) * w, a = float(i) * 2.39996 + turn, s = lampDepth(unpackRGBAToDepth(texture2D(map, p.xy + r * vec2(cos(a), sin(a))))); lit += smoothstep(-.004, .002, s - z + .005 + r * z * .9); }
-      return lit / 14.;
+      const float R = .22, W = 1.0926; float z = lampDepth(p.z), turn = ${own.still ? '0.' : '6.2832 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(.06711056, .00583715))))'}, sum = 0., n = 0., near = 1.;${own.touch ? ' near = 0.;' : ''}
+      float reach = clamp(R * (z - 1.75) / (z * 1.75) / W, ${own.reach || '.006'}, .05);
+      mat2 spin = mat2(cos(turn), sin(turn), -sin(turn), cos(turn)); float r, s, h;
+      ${spiral(few, (x, y, r) => `r = ${r} * reach; s = lampDepth(unpackRGBAToDepth(texture2D(map, p.xy + reach * (spin * vec2(${x}, ${y}))))); ${own.touch ? 'h = smoothstep(.002, .011, z - s - r * z * .9); sum += s * h; n += h; near = max(near, h);' : 'if (s < z - .008 - r * z * .9) { sum += s; n += 1.; }'}`)}
+      if (n < .001) return 1.;${own.still ? ` if (n > ${few}. - .001) return 0.;` : ''} float b = sum / n, w = clamp(R * (z - b) / (z * b) / W, ${own.width || '.0011'}, reach), lit = 0.;
+      ${spiral(fine, (x, y, r) => `r = ${r} * w; s = lampDepth(unpackRGBAToDepth(texture2D(map, p.xy + w * (spin * vec2(${x}, ${y}))))); lit += smoothstep(-.004, .002, s - z + .005 + r * z * .9);`)}
+      return mix(1., lit / ${fine}., near);
     }
-    float getShadow(`);
+`;
+  T.ShaderChunk.shadowmap_pars_fragment = T.ShaderChunk.shadowmap_pars_fragment.replace('float getShadow(', 'float lampDepth(float d) { return 4.8 / (6. - d * 5.2); }\n' /* metres from the lamp, near .8, far 6 */ + lampText('lampShadow', 6, 14) + lampText('lampShadowFew', 4, 6) + 'float getShadow(');
   T.ShaderChunk.lights_fragment_begin = T.ShaderChunk.lights_fragment_begin.replace(/getShadow\( spotShadowMap\[ i \][^;]*vSpotLightCoord\[ i \] \)/, 'lampShadow( spotShadowMap[ i ], vSpotLightCoord[ i ] )');
   T.ShaderChunk.lights_fragment_begin = T.ShaderChunk.lights_fragment_begin.replace('( directLight.visible && receiveShadow ) ? lampShadow(', '( directLight.visible && receiveShadow && dot( geometryNormal, directLight.direction ) > 0. ) ? lampShadow(');   // a side turned away from the lamp is dark anyway
+  T.ShaderChunk.lights_fragment_begin = T.ShaderChunk.lights_fragment_begin.replace(/RE_Direct\( directLight,/g, 'if ( directLight.visible ) RE_Direct( directLight,');   // no power, or outside of the cone
   document.body.prepend(renderer.domElement); renderer.domElement.addEventListener('webglcontextrestored', () => location.reload());   // copies in memory are gone, so load again
-  const scene = new T.Scene(); scene.background = new T.Color(0);
-  const camera = new T.PerspectiveCamera(30, 1, .05, 90), LAMP = 3.7;
+  const scene = new T.Scene(); scene.background = new T.Color(Environment.SET.background);
+  const camera = new T.PerspectiveCamera(30, 1, .05, 90), ROOM = Environment.SET, LAMP = ROOM.lamp.at[1];
 
   // ------------------------------------------------ data
-  if (!window.DecompressionStream) { load.textContent = 'Браузер слишком старый: нужен Chrome 103, Safari 16.4, Firefox 113 или новее.'; return; }
-  const bytes = Load.bytes, phone = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 500;
-  const image = src => createImageBitmap(new Blob([bytes(src.slice(src.indexOf(',') + 1))], { type: src.slice(5, src.indexOf(';')) }), { imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' });   // decoded off the main thread
+  if (!window.DecompressionStream) { load.textContent = 'This browser is too old: Chrome 103, Safari 16.4, Firefox 113 or newer is needed.'; return; }
+  const bytes = Load.bytes, phone = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 500 || BOOT.lite;
+  const image = src => createImageBitmap(src instanceof Blob ? src : new Blob([bytes(src.slice(src.indexOf(',') + 1))], { type: src.slice(5, src.indexOf(';')) }), { imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: 'none' });   // decoded off the main thread
   async function texture(src, srgb, grey) {
     const t = new T.Texture(await image(src)); t.flipY = false; if (srgb) t.colorSpace = T.SRGBColorSpace; if (grey) t.format = T.RedFormat;
     t.onUpdate = () => { t.source.data.close?.(); t.onUpdate = null; };
     t.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy()); t.needsUpdate = true; return t;
   }
   const HAIR_LAYER = true;   // strand layer over the scanned hair; override with ?hair=0 or ?hair=1, or VIEW.setHair(true/false)
-  let sim = null; const guideTex = { value: null }, restTex = { value: null }, headM = { value: new T.Matrix4() };   // headM: head motion in the world (identity at rest)
+  let sim = null, lock = null; const lockTex = { value: null }, lockRest = { value: null }, guideTex = { value: null }, restTex = { value: null }, headM = { value: new T.Matrix4() }, neckTab = { value: null };   // headM: head motion in the world (identity at rest)
   await Promise.all([Load.small(DATA.rig), Load.small(DATA.hands), Load.small(DATA.eyes)]); const rig = new Rig(DATA.rig);
   const hairOn = { value: 0 }; let hair = null;
+  const glasses = new Glasses(DATA.glasses, rig, Environment.mirror, camera); scene.add(...glasses.meshes);
   const materials = {}, eyes = new Eyes(DATA.eyes, texture, rig, camera); await eyes.load(); const lashes = new Lashes(DATA.eyes, eyes, rig); scene.add(lashes.mesh);
-  const hall = new Hall(T, scene), neon = new Neon(T, scene), warm = new T.Color(0xfff5ea); let glow0;
-  async function part(name, bumpScale) {
-    const d = DATA[name], g = new T.BufferGeometry(), [a, map, bump] = await Promise.all([Load.arrays(d), d.map && texture(d.map, true), d.bump && texture(d.bump, false, true)]); d.map = d.bump = null;
+  const neon = new Neon(T, scene), warm = new T.Color(0xfff5ea); let glow0;
+  // The neck in motion (newface/neck5/posefix5.py). Nothing changes at rest. Chin down: the throat folds in behind the collar; head turned: the muscle from the ear to the pit of the throat stands out on the other side; chin up: Adam's apple.
+  const NECKFIX = `vec3 neckFix(vec3 v, float hw, float ch, float skin, inout vec3 n) {
+      vec4 h = dq[${rig.id.head * 2}], c = dq[${rig.id.chest * 2}], q = vec4(c.w * h.xyz - h.w * c.xyz - cross(c.xyz, h.xyz), c.w * h.w + dot(c.xyz, h.xyz)); vec3 f = vec3(2. * (q.x * q.z + q.w * q.y), 2. * (q.y * q.z - q.w * q.x), 1. - 2. * (q.x * q.x + q.y * q.y));
+      if (skin < .5 || v.y > 1.70 || (hw > .998 && v.y > 1.68) || f.z > .99999) return vec3(0.);
+      vec3 o = v - vec3(.005, 0., -.02); float r = length(o.xz) + 1e-6, turned = atan(f.x, f.z), sd = turned > 0. ? -1. : 1.; vec3 rad = vec3(o.x / r, 0., o.z / r), D;
+      float a = smoothstep(0., .55, 1. - hw) * smoothstep(-.05, .25, 1. - ch) * smoothstep(.12, .98, rad.z) * min(max(-f.y, 0.) / .5, 1.3) * (1. + .9 * min(abs(turned) / .8, 1.2)); D = -rad * (.034 * a) - vec3(0., .022 * a, 0.);
+      float dn = max(-f.y, 0.), ex = smoothstep(0., .15, dn) * smoothstep(0., .28, -turned), xr = ex / min(max(dn, 1e-3) / .5, 1.3);   // the collar sits closer on his right: bowed and turned that way the throat needs more room
+      float g0 = smoothstep(0., .40, 1. - hw) * smoothstep(-.05, .25, 1. - ch) * smoothstep(.45, .98, rad.z) * ex * (1. - min(dn / .45, 1.)); D += vec3(0., -.0065 * g0, 0.) - rad * (.013 * g0);
+      float g1 = smoothstep(.35, .9, ch) * smoothstep(.55, .9, rad.z) * (1. - smoothstep(1.595, 1.605, v.y)) * ex * smoothstep(.15, .5, -turned); D -= rad * (.022 * g1);
+      float b = smoothstep(.5, 1., hw) * smoothstep(.05, .60, rad.z) * (1. - smoothstep(1.602, 1.624, v.y - .055 * (1. - clamp(rad.z, 0., 1.)))) * min(max(-f.y, 0.) / .5, 1.3); float tt = min(abs(turned) / .8, 1.2); D += vec3(0., (.014 + .012 * tt + .012 * xr) * b, 0.) - rad * ((.004 + .020 * tt + .018 * xr) * b);   // the corner under the chin rests on the collar
+      float g2 = smoothstep(0., .40, 1. - hw) * smoothstep(.55, .95, rad.z) * (1. - smoothstep(1.600, 1.616, v.y)) * tt * smoothstep(.02, .13, dn); D -= rad * (.011 * g2);   // turned, the pit of the throat stays behind the edge of the shirt
+      float s = smoothstep(0., .22, 1. - hw) * (1. - smoothstep(-.05, .30, rad.z)) * tt * (1. + 1.2 * max(-f.y, 0.)); D -= rad * (.016 * s);   // at the nape the skin stays inside the collar
+      float u = .0035 * exp(-o.x * o.x / 8.1e-5 - (o.y - 1.592) * (o.y - 1.592) / 1.e-4) * (1. - hw) * min(max(f.y, 0.) / .6, 1.2) * step(0., o.z); D += rad * u; vec3 bend = vec3(2. * o.x / 8.1e-5, 2. * (o.y - 1.592) / 1.e-4, 0.) * u;
+      vec3 A = vec3(.005 + sd * .063, 1.690, -.030), l = normalize(vec3(sd * -.045, -.130, .082)), e = normalize(cross(l, vec3(sd * .8, 0., .6))); float t = dot(v - A, l), d = dot(v - A, e);
+      float m = .0065 * min(abs(turned) / .8, 1.2) * exp(-d * d / 7.2e-5) * smoothstep(0., .05, t) * (1. - hw * hw * hw) * smoothstep(.10, .55, 1. - ch) * smoothstep(-.15, .20, rad.z) * step(0., o.x * sd) * (1. - smoothstep(1.69, 1.70, v.y)); D += rad * m; bend += e * (2. * d / 7.2e-5 * m);
+      n = normalize(n + bend); return D; }`;
+  const neckSkin = s => { const id = rig.id, w = `float nh = 0., nc = 1.; { ivec4 k = ivec4(bi + .5); for (int j = 0; j < 4; j++) { if (k[j] == ${id.head}) nh += bw[j]; if (k[j] == ${id.head} || k[j] == ${id.neck}) nc -= bw[j]; } }`; let v = s.vertexShader, own = v.includes('attribute float cloth') ? '' : 'attribute float cloth; ';
+    v = v.replace('vec3 skinN(vec3 v)', own + NECKFIX + '\n    vec3 skinN(vec3 v)').replace('skinSetup(); objectNormal = skinN(objectNormal);', `skinSetup(); { ${w} neckFix(position, nh, nc, 1. - cloth, objectNormal); } objectNormal = skinN(objectNormal);`).replace('skinSetup(); transformed = skinP(transformed);', `skinSetup(); { ${w} vec3 nn = vec3(0., 0., 1.); transformed += neckFix(position, nh, nc, 1. - cloth, nn); } transformed = skinP(transformed);`); s.vertexShader = v.replace('void main() {', 'varying float vInner;\nvoid main() { vInner = (1. - cloth) * step(position.y, 1.612);');
+    s.fragmentShader = s.fragmentShader.replace('void main() {', 'varying float vInner;\nvoid main() { if (!gl_FrontFacing && vInner > .5) discard;'); };   // the inside of the neck by the collar is never drawn
+  // Below the hairline a strand moves with the skin under it: share of chest and neck by angle around the neck and height. The physics of the strands stays in head space.
+  { const t = neckTab.value = new T.DataTexture(Uint8Array.from(atob('/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/gH+Af4B/gH+Af4B/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/APwD8A/rFOsU7BPsE+wT+gX/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/APUKzDO/P71BvUG+QMc36Rb8A/8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/APAPskuWZoh0iXOSaqdWzy/1Cv8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AOUXfHRYlkmmTKVZm3SEqlPtEv4B/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/gH9Av8A/wD/AP8A/wD/AP8A/wD+ANscSYodrBS1Fbcaty2wY43APPML/gH/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/gH9Av4B/wD/AP8A/gH9Av0C/QL8A9MbMXwIlAaWBpoHnwunJqd8eN0h+wT+Af8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/gH9Av8A/wD/APcH1iXHMsU0wja7OY1KHmoDagJkAmYCbQR8E5VcjcQ59Av9Av8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD+Af4B/AP4B/wD/gH+ANsXTnImiyKIH4IWiA6BBFsBSgFDAUUBSgJVB3QpoIRx4xz7BP4B/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP4B/AP9AvsE+Af0C/QL5xjINtIs9gn8AswNKh8CIgEhASEBIgEnATYBMwAnACgBMAFAAmIQlFSWzy/3CP4B/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD7BOoV6Rb2CfgH7RLoF+4R5BvINsk18A7XHDhvBB4AAwACAAIAAwAJACIAHwAQAA8AFAAkAUoKgz+hsUruEPwD/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD/AP8A/wD7BOsU5BvuEfMM6hXlGuwT6BfYJ+Qb9QnTCishAQkAAQABAAEAAQAEABAADgAGAAUACAASATIFdh2taIraJPkG/gH/AP8A/wD/AP8A/wD/AP8A/wD/AP8A+wT6BfkG+Qb2CekW4h3wD/MM7RLkG+IdxDqEeJti2yLFDCgEAQEAAAAAAAAAAAABAAYABQABAAEAAgAIAB8CWguQRJvHNPIN+Af9Av8A/wD/AP8A/wD/AP8A/gH8A/sElmeEeXWHb412hotyskzaJesU3SLPMNolxDqEd4d0nkgtSAMQAAAAAAAAAAAAAAAAAAIAAQAAAAAAAAACAA8BPAVxIKF+dd4g9gn4B/wD/gH9AvsE+gX6BfoF6hSwTaBdkG18gGyPZpVsj4F7plfMMuQa2CbJNco0kmYzsT+uUX0SLgAGAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAYAHgFFCII1oa9K5hjxDvMM7RLSLKpUj26IdJBtmWSdYJxiU6U6uTO8LMAlyD23coivTtUpxzewTrpClVQhhwaGBVABEgABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEABgARAjsUgmWByDTYJ+gX5hnFOaFch3V/fYZ3kWyWZ4d1O7kkyBjLFMoWyxzHO7ZsjpJqiXFelCumD3kDPgAaAAkAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQACAAwCNxR2W4WsT9Qr0S6Ra1KnNb8sxjHCQ7NNq0ysCrMGogapBqkGnwepC7YYwSDCE7YIiANSASMACwADAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEACgEpD2VGk4ZwmmBtizq2HMcPxw3DE8gTxQ28A38CdwJ0AnMCbQJuA3gEhQSEAlwBLQARAAUAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAQAHASYFYAqMD6QMqwijBZQEhwODA4UDgQN+AUcBSAE7AToBOgE3ATUBNwEsABYABgABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABAAUAEgEsAUcBSQFMAUMBPgE9AT4BPgFBABEADwARABMADwAMAAoABwAEAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAgAGAA0ADwASABUAFwAXABIADwAQAAIAAwACAAIAAgABAAEAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAQACAAIAAwADAAIAAQACAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA'), c => c.charCodeAt(0)), 48, 28, T.RGFormat); t.wrapS = T.RepeatWrapping; t.minFilter = t.magFilter = T.LinearFilter; t.needsUpdate = true; }
+  const NECK = `uniform sampler2D neckTab; uniform vec4 dq[${rig.n * 2}]; vec4 nkR, nkD; vec2 nkW;
+    vec4 qm(vec4 a, vec4 b) { return vec4(a.w * b.xyz + b.w * a.xyz + cross(a.xyz, b.xyz), a.w * b.w - dot(a.xyz, b.xyz)); }
+    void twist(inout vec4 r, inout vec4 d, vec4 h, float share) {   // hair slides over the skin in a turn: the bone takes a share of the turn of the head around the upright axis of the neck
+      vec4 q = qm(vec4(-r.xyz, r.w), h); float a = share * 2. * atan(q.y, abs(q.w)) * (q.w < 0. ? -1. : 1.), s = sin(a * .5), c = cos(a * .5); vec4 t = vec4(0., s, 0., c); vec3 p = vec3(.005, 0., -.02), m = p - (p + 2. * cross(t.xyz, cross(t.xyz, p) + t.w * p)); vec4 e = .5 * qm(vec4(m, 0.), t); d = qm(r, e) + qm(d, t); r = qm(r, t); }
+    bool neckSetup(vec3 v) { nkW = vec2(0.); if (v.y > 1.7050) return false; vec2 k = nkW = texture2D(neckTab, vec2(atan(v.x - .005, v.z + .02) / 6.2831853 + .5, (v.y - 1.5900) / 0.1150)).rg; if (k.x + k.y < .004) return false; float w = 1. - k.x - k.y;
+    vec4 h = dq[${rig.id.head * 2}], n = dq[${rig.id.neck * 2}], c = dq[${rig.id.chest * 2}], nd = dq[${rig.id.neck * 2 + 1}], cd = dq[${rig.id.chest * 2 + 1}]; twist(n, nd, h, .65); twist(c, cd, h, .65); if (dot(n, h) < 0.) k.y = -k.y; if (dot(c, h) < 0.) k.x = -k.x; nkR = h * w + n * k.y + c * k.x; nkD = dq[${rig.id.head * 2 + 1}] * w + nd * k.y + cd * k.x; float l = 1. / length(nkR); nkR *= l; nkD *= l; return true; }
+    ${NECKFIX}
+    vec3 neckN(vec3 v) { return v + 2. * cross(nkR.xyz, cross(nkR.xyz, v) + nkR.w * v); } vec3 neckP(vec3 v) { vec3 n = vec3(0., 0., 1.); v += neckFix(v, 1. - nkW.x - nkW.y, nkW.x, 1., n); vec4 hq = qm(vec4(-dq[${rig.id.chest * 2}].xyz, dq[${rig.id.chest * 2}].w), dq[${rig.id.head * 2}]); v += normalize(vec3(v.x - .005, 0., v.z + .02)) * (.007 * min(abs(hq.y), .4) / .4 * min((nkW.x + nkW.y) * 2., 1.)); return neckN(v) + 2. * (nkR.w * nkD.xyz - nkD.w * nkR.xyz + cross(nkR.xyz, nkD.xyz)); }`;
+  // Which of his triangle lists is drawn: all of them close up, the joined ones when a pixel covers more than about .7 mm of him.
+  const levelled = []; let levelNow = 'full'; function detail() { let d = 1e9; for (const i of [0, rig.id.head]) d = Math.min(d, camera.position.distanceTo(rig.pos[i]) - .35); const px = Math.max(.2, d) * 2 * Math.tan(camera.fov * Math.PI / 360) / renderer.domElement.height, n = px > (levelNow === 'far' ? .00100 : .00112) ? 'far' : 'full'; if (n !== levelNow) { levelNow = n; for (const o of levelled) o.geometry.setDrawRange(...o.userData.levels[n]); } }
+  async function part(name, bumpScale, stub) {
+    const d = stub || await DATA[name], g = new T.BufferGeometry(), [a, map, bump] = await Promise.all([Load.arrays(d), d.map && texture(d.map, true), d.bump && texture(d.bump, false, true)]); d.map = d.bump = null;
     g.setAttribute('position', new T.BufferAttribute(Load.positions(a.p, d.lo, d.hi), 3));
     g.setAttribute('normal', new T.BufferAttribute(a.n, 3, true));
     g.setAttribute('uv', new T.BufferAttribute(a.t, 2, true));
@@ -50,69 +85,95 @@
     let m = materials[d.sameTextureAs];
     if (!m) {
       m = new T.MeshStandardMaterial({ map, bumpMap: bump, bumpScale, metalness: 0, side: T.DoubleSide, shadowSide: T.DoubleSide });
-      m.customProgramCacheKey = () => name + (a.u ? '-under' : '');
+      m.customProgramCacheKey = () => (name === 'head' || name === 'face' ? name : 'cloth') + (a.u ? '-under' : '');
       m.onBeforeCompile = s => {   // per-vertex roughness: skin, hair, nylon, knit, denim
         s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float rough; varying float vRough;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvRough = rough;');
         s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vRough;').replace('#include <roughnessmap_fragment>', 'float roughnessFactor = vRough;')
-          .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.specularColor *= mix(.35, 1., smoothstep(.01, .12, dot(diffuseColor.rgb, vec3(.2126, .7152, .0722))))' + (name === 'head' || name === 'face' ? ' * .6;' : ';'));
+          .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.specularColor *= mix(.35, 1., smoothstep(.01, .12, dot(diffuseColor.rgb, vec3(.2126, .7152, .0722))))' + (name === 'head' || name === 'face' ? ' * mix(.6, 1., vCloth); material.specularF90 *= mix(.22, 1., vCloth);' : ';'));   // skin and hair take little of the side panels at grazing angles, or grey streaks appear along the nose and temples
         if (a.u) {   // below the strands the scanned hair sinks a little and darkens
           s.uniforms.hairOn = hairOn;
           s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute float under; varying float vUnder; uniform float hairOn;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvUnder = under * hairOn; transformed -= normalize(position - vec3(.001, 1.7155, .015)) * vUnder * .008;');
           s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vUnder;').replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.rgb = mix(diffuseColor.rgb, vec3(.021, .012, .008), .9 * vUnder);').replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.specularColor *= 1. - vUnder; material.specularF90 *= 1. - vUnder; material.roughness = mix(material.roughness, 1., vUnder);');
         }
         if (name === 'face') eyes.patch(s); if (name === 'face' || name === 'head') neon.skin(s, name === 'face');
-        rig.patch(s);
+        rig.patch(s); if (name === 'head' || name === 'face') neckSkin(s);
         void (0);   // keep black fabric black
+        if (name === 'face') s.fragmentShader = s.fragmentShader.replace('#include <map_fragment>', T.ShaderChunk.map_fragment.replace('vMapUv )', 'vMapUv, -0.60 )'));   // face-mip: pores stay sharp at playing distance
       };
     }
     materials[name] = m; if (name === 'face' || name === 'head') neon.skins.push([m, bumpScale]);
     const o = new T.Mesh(g, m); o.castShadow = o.receiveShadow = true;
+    if (a.cloth) g.setAttribute('cloth', new T.BufferAttribute(a.cloth, 1, true));
     if (a.u) g.setAttribute('under', new T.BufferAttribute(a.u, 1, true));
     if (d.place) g.applyMatrix4(new T.Matrix4().fromArray(d.place));
-    rig.bind(o, { b: a.b, w: a.w }, bytes); Load.free(g);
-    o.name = name; scene.add(o); return o;
+    rig.bind(o, { b: a.b, w: a.w }, bytes); if (name === 'head' || name === 'face') { const k = o.customDepthMaterial, was = k.onBeforeCompile; k.onBeforeCompile = s => { was(s); neckSkin(s); }; k.customProgramCacheKey = () => 'neck-depth'; }
+    if (a.i.length > 9000) { const L = o.userData.levels = Load.levels(g, new Uint8Array(bytes(a.b)), name === 'body' ? .0030 : .0022, .005); o.onBeforeShadow = () => g.setDrawRange(...L.cast); o.onAfterShadow = () => g.setDrawRange(...L[levelNow]); levelled.push(o); } Load.free(g);
+    o.name = name; renderer.compile(o, camera, scene); scene.add(o); return o;
   }
 
   async function strands() {
-    const d = DATA.hair; if (!d) return null;
-    const g = new T.BufferGeometry(), [a, map] = await Promise.all([Load.arrays(d), texture(d.map)]), one = a.pattern.length, ix = new Uint32Array(d.ribbons * one); d.map = null;
+    const d = await DATA.hair; if (!d) return null;
+    const g = new T.BufferGeometry(), [a, map] = await Promise.all([Load.arrays(d), texture(d.map).then(t => { t.anisotropy = 2; return t; })]), one = a.pattern.length, ix = new Uint32Array(d.ribbons * one); d.map = null;
     for (let r = 0, o = 0; r < d.ribbons; r++) for (let j = 0; j < one; j++) ix[o++] = r * d.points + a.pattern[j];
-    d.guides.p = a.gp; d.guides.w = a.gom; d.sdf.d = a.sdf; strandsOf = { g, one, all: d.ribbons, wide: { value: 0 } };
+    d.guides.p = a.gp; d.guides.w = a.gom; d.sdf.d = a.sdf; strandsOf = { g, one, share: d.share || 1, all: d.ribbons, wide: { value: 0 }, pxAt: { value: .0004 }, loose: { value: new T.Vector4(...(d.loose || [-1, -1]), 1, 0) } }; setLock(q.get('lock') || 'left');
     g.setAttribute('position', new T.BufferAttribute(Load.positions(a.p, d.lo, d.hi), 3)); g.setAttribute('normal', new T.BufferAttribute(a.n, 3, true)); g.setAttribute('along', new T.BufferAttribute(a.g, 3, true));
     g.setAttribute('gi', new T.BufferAttribute(a.gi, 4)); g.setAttribute('gw', new T.BufferAttribute(a.gw, 4, true)); g.setAttribute('arc', new T.BufferAttribute(a.arc, 1, true)); g.setAttribute('uv', new T.BufferAttribute(a.t, 2, true)); g.setAttribute('tint', new T.BufferAttribute(a.c, 3, true)); g.setIndex(new T.BufferAttribute(ix, 1)); Load.free(g);
     // alpha to coverage: soft strand edges with depth writes, so no sorting is needed
     const m = new T.MeshStandardMaterial({ map, alphaTest: .32, alphaToCoverage: true, roughness: .7, side: T.DoubleSide, shadowSide: T.DoubleSide });
     m.onBeforeCompile = s => {
-      s.uniforms.guideTex = guideTex; s.uniforms.restTex = restTex; s.uniforms.headM = headM; s.uniforms.wide = strandsOf.wide; s.uniforms.lampPos = { value: new T.Vector3(LX, LAMP, LZ) };
-      s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 along, tint; attribute vec4 gi, gw; attribute float arc; uniform highp sampler2D guideTex, restTex; uniform mat4 headM; uniform float wide;\n        // a vertex keeps its place beside the lock and turns with it, so waves survive the motion\n        vec3 at(highp sampler2D m, int y, float u) { u = clamp(u, 0., 7.); int k = min(int(u), 6); return mix(texelFetch(m, ivec2(k, y), 0).xyz, texelFetch(m, ivec2(k + 1, y), 0).xyz, u - float(k)); }\n        vec3 turn(vec3 a, vec3 b, vec3 v) { vec3 c = cross(a, b); float d = max(dot(a, b), -.92); return v * d + cross(c, v) + c * (dot(c, v) / (1. + d)); }\n        vec3 follow(float i, vec3 v, inout vec3 n, inout vec3 g, bool own) {\n          int y = int(i + .5); float L = texelFetch(guideTex, ivec2(0, y), 0).a, u = min(arc * .16 / L, 1.) * 7.; vec3 r0 = at(restTex, y, u), d0 = at(guideTex, y, u), ra = at(restTex, y, u - .8), rb = at(restTex, y, u + .8);\n          vec3 a = normalize(rb - ra), b = normalize(rb + at(guideTex, y, u + .8) - ra - at(guideTex, y, u - .8)); if (own) { n = normalize(turn(a, b, n)); g = turn(a, b, g); } return r0 + d0 + turn(a, b, v - r0);\n        }\n        varying vec3 vAlong, vTint;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvTint = tint;\n vec3 al = along, fn = normal, spot = position + normalize(cross(along, normal)) * (float(gl_VertexID & 1) - .5) * gi.w * (.008 / 255.) * wide; transformed = mix(spot, follow(gi.x, spot, fn, al, true), min(gw.w * 1.3, 1.)); transformedNormal = normalMatrix * mat3(headM) * fn; vNormal = normalize(transformedNormal); transformed = (headM * vec4(transformed, 1.)).xyz; vAlong = normalMatrix * mat3(headM) * al;');
-      s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vAlong, vTint; uniform vec3 lampPos; float strandTone;')
+      s.uniforms.guideTex = guideTex; s.uniforms.restTex = restTex; s.uniforms.lockTex = lockTex; s.uniforms.lockRest = lockRest; s.uniforms.headM = headM; s.uniforms.neckTab = neckTab; s.uniforms.dq = rig.uniform; s.uniforms.wide = strandsOf.wide; s.uniforms.loose = strandsOf.loose; s.uniforms.pxAt = strandsOf.pxAt; Object.assign(s.uniforms, { nOn: neon.u.nOn, nPos: neon.u.nPos, nCol: neon.u.nCol, nWarm: neon.u.nWarm }); s.uniforms.lampPos = { value: new T.Vector3(LX, LAMP, LZ) };
+      s.vertexShader = s.vertexShader.replace('#include <common>', `#include <common>
+${NECK}
+attribute vec3 along, tint; attribute vec4 gi, gw; attribute float arc; uniform highp sampler2D guideTex, restTex, lockTex, lockRest; uniform mat4 headM; uniform float wide, pxAt; uniform vec4 loose; varying float vLock;
+        // a vertex keeps its place beside the lock and turns with it, so waves survive the motion
+        vec3 at(highp sampler2D m, int y, float u) { u = clamp(u, 0., 7.); int k = min(int(u), 6); return mix(texelFetch(m, ivec2(k, y), 0).xyz, texelFetch(m, ivec2(k + 1, y), 0).xyz, u - float(k)); }
+        vec3 turn(vec3 a, vec3 b, vec3 v) { vec3 c = cross(a, b); float d = max(dot(a, b), -.92); return v * d + cross(c, v) + c * (dot(c, v) / (1. + d)); }
+        vec3 follow(float i, vec3 v, inout vec3 n, inout vec3 g, bool own) {
+          int y = int(i + .5); float L = texelFetch(guideTex, ivec2(0, y), 0).a, u = min(arc * .28 / L, 1.) * 7.; vec3 r0 = at(restTex, y, u), d0 = at(guideTex, y, u), ra = at(restTex, y, u - .8), rb = at(restTex, y, u + .8);
+          vec3 a = normalize(rb - ra), b = normalize(rb + at(guideTex, y, u + .8) - ra - at(guideTex, y, u - .8)); if (own) { n = normalize(turn(a, b, n)); g = turn(a, b, g); } return r0 + d0 + turn(a, b, v - r0);
+        }
+        // the loose lock: place on its own chain, turned by the bend carried from the root, so it can fold over backwards without flipping
+        vec3 on(highp sampler2D m, int y, float u) { int k = min(int(u), 15); float t = u - float(k); vec3 b = texelFetch(m, ivec2(k, y), 0).xyz, c = texelFetch(m, ivec2(k + 1, y), 0).xyz, a = k > 0 ? texelFetch(m, ivec2(k - 1, y), 0).xyz : 2. * b - c, d = k < 15 ? texelFetch(m, ivec2(k + 2, y), 0).xyz : 2. * c - b; return .5 * (2. * b + (c - a) * t + (2. * a - 5. * b + 4. * c - d) * t * t + (3. * b - a - 3. * c + d) * t * t * t); }
+        vec3 hang(int y, vec3 v, inout vec3 n, inout vec3 g) { float u = clamp(arc * .28 / texelFetch(lockTex, ivec2(0, y), 0).a, 0., 16.), w = clamp(u + .5, 1., 16.); int k = min(int(w), 15), z = y + LOCKS; vec4 a = texelFetch(lockTex, ivec2(k, z), 0), b = texelFetch(lockTex, ivec2(k + 1, z), 0), r = normalize(mix(a, dot(a, b) < 0. ? -b : b, w - float(k)));
+          vec3 o = v - on(lockRest, y, u); n += 2. * cross(r.xyz, cross(r.xyz, n) + r.w * n); g += 2. * cross(r.xyz, cross(r.xyz, g) + r.w * g); vec3 at_ = on(lockTex, y, u) + o + 2. * cross(r.xyz, cross(r.xyz, o) + r.w * o), away = normalize(at_ - vec3(.001, 1.7155, .015)); n = normalize(n); n = normalize(n + away * max(0., .75 - dot(n, away)) * smoothstep(1.82, 1.85, at_.y)); return at_; }
+        varying vec3 vAlong, vTint;`.replace(/\n +/g, '\n').replaceAll('LOCKS', d.lock.n)).replace('#include <begin_vertex>', '#include <begin_vertex>\nvTint = tint;\n float own = gi.w * (.008 / 255.), isLock = gi.x == loose.x || gi.x == loose.y ? 1. : 0., wider = own * wide * (1. - isLock * ' + (d.share ? '1.' : '0.') + '), grow = max(wider, isLock * (2.2 * pxAt - own)); vLock = isLock * own / max(own, own + grow - wider);   // the loose lock never gets thinner than about two pixels, it fades instead\n vec3 al = along, fn = normal, spot = position + normalize(cross(along, normal)) * (float(gl_VertexID & 1) - .5) * grow; if (isLock > .5) transformed = hang(int(gi.y + .5), spot, fn, al); else transformed = mix(spot, follow(gi.x, spot, fn, al, true), min(gw.w * 1.3, 1.)); transformedNormal = normalMatrix * mat3(headM) * fn; vNormal = normalize(transformedNormal); if ((gi.x == loose.x && loose.z < .5) || (gi.x == loose.y && loose.w < .5)) transformed = vec3(0., 1.72, 0.); if (neckSetup(position)) { transformedNormal = normalMatrix * neckN(fn); vNormal = normalize(transformedNormal); transformed = neckP(transformed); vAlong = normalMatrix * neckN(al); } else { transformed = (headM * vec4(transformed, 1.)).xyz; vAlong = normalMatrix * mat3(headM) * al; }');
+      s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vAlong, vTint; varying float vLock; uniform vec3 lampPos; uniform float nOn; uniform vec3 nPos[2], nCol[2], nWarm; float strandTone;').replace('#include <lights_fragment_begin>', Neon.bare(T).replace('? lampShadow(', '? lampShadowFew('))
         .replace('#include <map_fragment>', '#include <map_fragment>\nstrandTone = diffuseColor.r * 1.6; diffuseColor.rgb = pow(vTint, vec3(2.2)) * strandTone;')
+        .replace('#include <alphatest_fragment>', 'if (vLock > 0.) { diffuseColor.a = smoothstep(.06, .42, diffuseColor.a) * mix(.45, 1., vLock); if (diffuseColor.a < .04) discard; } else {\n#include <alphatest_fragment>\n}')
         .replace('#include <normal_fragment_begin>', 'float faceDirection = 1.; vec3 normal = normalize(vNormal); vec3 nonPerturbedNormal = normal;')
         .replace('#include <lights_physical_fragment>', '#include <lights_physical_fragment>\nmaterial.specularColor *= .35;')
         .replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
           vec3 toLamp = normalize((viewMatrix * vec4(lampPos, 1.)).xyz + vViewPosition), halfway = normalize(toLamp + normalize(vViewPosition)), t = normalize(vAlong + normal * (strandTone - .8) * .18);
           float th = dot(t, halfway), sheen = pow(sqrt(max(0., 1. - th * th)), 70.) * max(0., dot(normal, toLamp));
-          reflectedLight.directSpecular += sheen * (diffuseColor.rgb * 1.6 + .012);`);
+          reflectedLight.directSpecular += sheen * (diffuseColor.rgb * 1.2 + .008);
+          if (nOn > 0.) {   // coloured light only as a rim: the hair keeps its brown and the shading of the strands
+            float nE = pow(1. - clamp(abs(dot(normal, normalize(vViewPosition))), 0., 1.), 2.) * (vLock > 0. ? .25 : 1.); reflectedLight.directDiffuse += nWarm * diffuseColor.rgb * .30;
+            for (int i = 0; i < 2; i++) { vec3 d = nPos[i] + vViewPosition; float q = dot(d, d), c = clamp((dot(normal, d / sqrt(q)) + .15) / 1.15, 0., 1.); reflectedLight.directSpecular += nCol[i] * (c * c * nE * 3. / q) * (diffuseColor.rgb * .6 + .022 * strandTone); }
+          }`);
     };
     sim = new HairSim(d, bytes); guideTex.value = new T.DataTexture(sim.data, sim.m, sim.n, T.RGBAFormat, T.FloatType); guideTex.value.needsUpdate = true; restTex.value = new T.DataTexture(sim.restData, sim.m, sim.n, T.RGBAFormat, T.FloatType); restTex.value.needsUpdate = true;
+    lock = new LooseLock(d.lock, new Float32Array(bytes(a.lp)), a.lsdf); const tex = (v, h) => { const t = new T.DataTexture(v, lock.m, h, T.RGBAFormat, T.FloatType); t.needsUpdate = true; return t; }, still = new Float32Array(lock.n * lock.m * 4); for (let i = 0; i < lock.n * lock.m; i++) still.set(lock.rest.subarray(i * 3, i * 3 + 3), i * 4); hideLock(); lockTex.value = tex(lock.data, lock.n * 2); lockRest.value = tex(still, lock.n);
     // the rest normal must follow the head as well
     const patched = m.onBeforeCompile; m.onBeforeCompile = s => { patched(s); s.vertexShader = s.vertexShader.replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\nobjectNormal = mat3(headM) * objectNormal;'); };
-    const o = new T.Mesh(g, m); o.frustumCulled = false; o.name = 'hair'; const dm = new T.MeshDepthMaterial({ depthPacking: T.RGBADepthPacking, side: T.DoubleSide, map: m.map, alphaTest: .4 });
-    dm.onBeforeCompile = s => { s.uniforms.headM = headM; s.uniforms.wide = strandsOf.wide; s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nuniform mat4 headM; uniform float wide; attribute vec3 along; attribute vec4 gi;').replace('#include <begin_vertex>', 'vec3 transformed = (headM * vec4(position + normalize(cross(along, normal)) * (float(gl_VertexID & 1) - .5) * gi.w * (.008 / 255.) * wide, 1.)).xyz;'); }; o.customDepthMaterial = dm; o.castShadow = o.receiveShadow = true; scene.add(o); return o;
+    const o = new T.Mesh(g, m); o.frustumCulled = false; o.name = 'hair'; const castWide = { value: 0 }, dm = new T.MeshDepthMaterial({ depthPacking: T.RGBADepthPacking, side: T.DoubleSide, map: m.map, alphaTest: .4 });
+    dm.onBeforeCompile = s => { s.uniforms.headM = headM; s.uniforms.neckTab = neckTab; s.uniforms.dq = rig.uniform; s.uniforms.wide = castWide; s.uniforms.loose = strandsOf.loose; s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\n' + NECK + '\nuniform mat4 headM; uniform float wide; uniform vec4 loose; attribute vec3 along; attribute vec4 gi;').replace('#include <begin_vertex>', 'vec3 transformed = position + normalize(cross(along, normal)) * (float(gl_VertexID & 1) - .5) * gi.w * (.008 / 255.) * wide; transformed = neckSetup(position) ? neckP(transformed) : (headM * vec4(transformed, 1.)).xyz; if (gi.x == loose.x || gi.x == loose.y) transformed = (headM * vec4(0., 1.72, 0., 1.)).xyz;'); }; o.customDepthMaterial = dm; { const share = BOOT.lite ? .5 : .25, n = Math.round(strandsOf.all * share) * strandsOf.one; castWide.value = Math.pow(1 / share / strandsOf.share, .85) - 1; let was; o.onBeforeShadow = () => { was = g.drawRange.count; g.setDrawRange(0, n); }; o.onAfterShadow = () => g.setDrawRange(0, was); } o.castShadow = o.receiveShadow = true; renderer.compile(o, camera, scene); scene.add(o); return o;
   }
   // From afar a strand is thinner than a pixel: fewer, wider ribbons give the same picture. The ribbons are stored in random order, so the first part of them is an even sample.
   let strandsOf = null; function thin() {
-    if (!strandsOf) return; const px = renderer.domElement.height * .30 / (camera.position.distanceTo(headAt) * 2 * Math.tan(camera.fov * Math.PI / 360)), k = Math.max(phone ? .35 : .55, Math.min(phone ? .8 : 1, px / 400)), n = Math.ceil(k * 40) / 40;
-    if (strandsOf.k !== n) { strandsOf.k = n; strandsOf.g.setDrawRange(0, Math.round(strandsOf.all * n) * strandsOf.one); strandsOf.wide.value = Math.pow(1 / n, .85) - 1; }
+    if (!strandsOf) return; strandsOf.pxAt.value = camera.position.distanceTo(headAt) * 2 * Math.tan(camera.fov * Math.PI / 360) / renderer.domElement.height; const px = renderer.domElement.height * .30 / (camera.position.distanceTo(headAt) * 2 * Math.tan(camera.fov * Math.PI / 360)), k = Math.max(BOOT.lite ? .6 : phone ? .35 : .40, Math.min(phone && !BOOT.lite ? .8 : 1, px / 400)), n = Math.ceil(k * 40) / 40;
+    if (strandsOf.k !== n) { strandsOf.k = n; strandsOf.g.setDrawRange(0, Math.round(strandsOf.all * n) * strandsOf.one); strandsOf.wide.value = Math.pow(1 / n / strandsOf.share, .85) - 1; }
   }
   const headAt = new T.Vector3(0, 1.72, 0);
+  /** Loose front lock: 'left', 'right' (his sides), 'both' or 'none'. */
+  function hideLock() { const v = strandsOf.loose.value; lock.hide = Array.from({ length: lock.n }, (_, i) => !(lock.rest[i * lock.m * 3] > 0 ? v.z : v.w)); }
+  function setLock(side) { if (!strandsOf) return; const v = strandsOf.loose.value; v.z = side === 'left' || side === 'both' ? 1 : 0; v.w = side === 'right' || side === 'both' ? 1 : 0; if (lock) { hideLock(); lock.reset(); } lamps.forEach(l => { l.shadow.needsUpdate = true; }); dirty = 3; if (hair) run(); }
   function setHair(on) { if (!hair) return; hair.visible = !!on; hairOn.value = on ? 1 : 0; lamps.forEach(l => { l.shadow.needsUpdate = true; }); dirty = 3; run(); }
 
   // ------------------------------------------------ light
   const target = new T.Object3D(); target.position.set(0, .7, 0); scene.add(target);
-  const lamps = [], N = 1, R = 0, LX = 0, LZ = .95;
+  const lamps = [], N = 1, R = 0, LX = ROOM.lamp.at[0], LZ = ROOM.lamp.at[2];
   for (let i = 0; i < N; i++) {
-    const a = i / N * Math.PI * 2 + .3, r = R * (i % 2 ? 1 : .45), l = new T.SpotLight(0xfff5ea, 19 / N, 0, .5, .95, 2);
+    const a = i / N * Math.PI * 2 + .3, r = R * (i % 2 ? 1 : .45), l = new T.SpotLight(ROOM.lamp.color, ROOM.lamp.power / N, 0, ROOM.lamp.angle, ROOM.lamp.soft, 2);
     l.position.set(LX + Math.cos(a) * r, LAMP - .04, LZ + Math.sin(a) * r); l.target = target; l.castShadow = true;
     l.shadow.mapSize.set(phone ? 1024 : 2048, phone ? 1024 : 2048); l.shadow.camera.near = .8; l.shadow.camera.far = 6; l.shadow.bias = -.0004; l.shadow.normalBias = .006; l.shadow.radius = 5; scene.add(l); lamps.push(l);
   }
@@ -124,84 +185,91 @@
   // The face scan already contains its own shadows, so the lamp steps back in close-ups and the soft fill takes over.
   function mood() {
     const near = Math.max(0, Math.min(1, (2.6 - camera.position.distanceTo(ctl.target)) / 1.5)) * Math.max(0, Math.min(1, (ctl.target.y - 1.2) / .4)), k = near * near * (3 - 2 * near);
-    const S = Neon.SET, n = neon.k; lamps.forEach(l => { l.intensity = 19 / N * (1 - .55 * k) * (1 - (1 - S.dim) * n); if (n || l.tinted) { l.color.copy(warm).lerp(neon.lamp, n); l.tinted = n > 0; } }); scene.environmentIntensity = (1.35 + .75 * k) * (1 - (1 - S.dimFill) * n); if (n || glow.tinted) { glow.material.color.copy(glow0).multiplyScalar(1 - .6 * n); glow.tinted = n > 0; } { const l = lamps[0], g = 1 / (1 - (1 - S.dim) * n), U = neon.u; U.fGain.value.set(warm.r / l.color.r * g, warm.g / l.color.g * g, warm.b / l.color.b * g); U.fEase.value = 1 - .45 * n; U.fEnv.value = 1 / (1 - (1 - S.dimFill) * n); for (const [m, b] of neon.skins) m.bumpScale = b * (1 - S.face.smooth * n); }
+    const S = Neon.SET, n = neon.k; lamps.forEach(l => { l.intensity = ROOM.lamp.power / N * (1 - .55 * k) * (1 - (1 - S.dim) * n); if (n || l.tinted) { l.color.copy(warm).lerp(neon.lamp, n); l.tinted = n > 0; } }); scene.environmentIntensity = ROOM.fill * (1.35 + .75 * k) * (1 - (1 - S.dimFill) * n); if (n || glow.tinted) { glow.material.color.copy(glow0).multiplyScalar(1 - .6 * n); glow.tinted = n > 0; } { const l = lamps[0], g = 1 / (1 - (1 - S.dim) * n), U = neon.u; U.fGain.value.set(warm.r / l.color.r * g, warm.g / l.color.g * g, warm.b / l.color.b * g); U.fEase.value = 1 - .45 * n; U.fEnv.value = 1 / (1 - (1 - S.dimFill) * n); for (const [m, b] of neon.skins) m.bumpScale = b * (1 - S.face.smooth * n); }
   }
 
   // ------------------------------------------------ room
-  const fade = document.createElement('canvas'); fade.width = fade.height = 512; const c = fade.getContext('2d'), gr = c.createRadialGradient(256, 256, 0, 256, 256, 256);
-  gr.addColorStop(0, '#fff'); gr.addColorStop(.35, '#bbb'); gr.addColorStop(.7, '#333'); gr.addColorStop(1, '#000'); c.fillStyle = gr; c.fillRect(0, 0, 512, 512);
-  const floor = new T.Mesh(new T.CircleGeometry(4.5, 96), new T.MeshStandardMaterial({ color: 0x17171a, roughness: .78, envMapIntensity: .05, transparent: true, alphaMap: new T.CanvasTexture(fade) }));
-  floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor); neon.floor(floor.material); hall.floor(floor.material, 4.5); Neon.small = phone;
+  const floor = Environment.floor(T, neon, phone); scene.add(floor); Neon.small = phone;
   const lamp = new T.Group(), black = new T.MeshStandardMaterial({ color: 0x1b1b1d, roughness: .5, side: T.DoubleSide, envMapIntensity: .6 });
   const shade = new T.Mesh(new T.CylinderGeometry(.09, .36, .2, 64, 1, true), black); shade.position.y = .1;
   const glow = new T.Mesh(new T.CircleGeometry(.335, 64), new T.MeshBasicMaterial({ color: new T.Color(0xffe6c4).multiplyScalar(1.6), side: T.DoubleSide })); glow.rotation.x = Math.PI / 2; glow.position.y = .015;
   const cap = new T.Mesh(new T.CircleGeometry(.09, 48), black); cap.rotation.x = -Math.PI / 2; cap.position.y = .2;
   const cord = new T.Mesh(new T.CylinderGeometry(.006, .006, 3, 8), black); cord.position.y = 1.7;
-  lamp.add(shade, glow, cap, cord); lamp.position.set(LX, LAMP, LZ); scene.add(lamp);
+  lamp.add(shade, glow, cap, cord); lamp.position.set(LX, LAMP, LZ); if (ROOM.lamp.hanging) scene.add(lamp);
 
   // ------------------------------------------------ camera
   const ctl = new OrbitControls(camera, renderer.domElement);
-  ctl.enableDamping = true; ctl.dampingFactor = .07; ctl.enablePan = false; ctl.minDistance = .42; ctl.maxDistance = 6.5; ctl.zoomSpeed = .8; ctl.rotateSpeed = .8;
-  const VIEWS = { full: { t: [0, .90, 0], h: 2.26, el: 4, az: 0 }, face: { t: [0, 1.695, .03], h: .42, el: 2, az: 0 }, shoes: { t: [0, .09, .02], h: .46, w: .62, el: 24, az: 28 } };
-  const dist = v => { const f = Math.tan(camera.fov * Math.PI / 360) * 2; return Math.max(v.h / f, (v.w || v.h * .62) / f / camera.aspect); };
-  const place = (v, az = v.az, el = v.el) => { const d = dist(v), a = az * Math.PI / 180, e = el * Math.PI / 180, t = new T.Vector3(...v.t); return { t, p: t.clone().add(new T.Vector3(Math.sin(a) * Math.cos(e), Math.sin(e), Math.cos(a) * Math.cos(e)).multiplyScalar(d)) }; };
-  let move = null, dirty = 3, current = 'full'; const buttons = [...document.querySelectorAll('#bar button[data-v]')];
+  ctl.enableDamping = true; ctl.dampingFactor = .07; ctl.enablePan = false; ctl.minDistance = .42; ctl.maxDistance = Math.max(6.5, Framing.far(innerWidth / innerHeight) * 1.05, Start.far(innerWidth / innerHeight) * 1.05); ctl.zoomSpeed = .8; ctl.rotateSpeed = Gestures.turn;
+  const VIEWS = { full: { t: [0, .90, 0], h: 2.26, el: 4, az: 0 }, face: { t: [0, 1.705, .03], h: .42, w: .29, d: .80, el: 2, az: 0 }, shoes: { t: [0, .09, .02], h: .46, w: .62, el: 24, az: 28 }, medium: { t: [0, 1.33, 0], h: 1.34, w: .95, el: 6, az: 0 }, far: { t: [0, .90, 0], h: 2.8, w: 2.5, el: 14, az: 0 } };   // medium and far keep the angle the viewer has (walk-control.js)
+  // a view with its own distance d (metres from the target) is framed by the lens: a portrait from half a metre
+  const lens = v => v.d ? Math.min(52, 360 / Math.PI * Math.atan(Math.max(v.h, (v.w || v.h * .62) / camera.aspect) / v.d / 2)) : 30, zoom = f => { if (Math.abs(f - camera.fov) > .001) { camera.fov = f; camera.updateProjectionMatrix(); } };
+  const dist = v => { const f = Math.tan(lens(v) * Math.PI / 360) * 2; return Math.max(v.h / f, (v.w || v.h * .62) / f / camera.aspect, v === VIEWS.full ? Framing.far(camera.aspect) : 0); };
+  const place = (v, az = v.az, el = v.el) => { const d = dist(v), a = az * Math.PI / 180, e = el * Math.PI / 180, t = new T.Vector3(...v.t); return { f: lens(v), t, p: t.clone().add(new T.Vector3(Math.sin(a) * Math.cos(e), Math.sin(e), Math.cos(a) * Math.cos(e)).multiplyScalar(d)) }; };
+  let move = null, dirty = 3, current = 'full'; const buttons = [...document.querySelectorAll('button[data-v]')];
   function mark(n) { current = n; buttons.forEach(b => b.setAttribute('aria-pressed', b.dataset.v === n)); }
   function go(n, instant) {
-    mark(n); const e = place(VIEWS[n]);
-    if (instant || matchMedia('(prefers-reduced-motion: reduce)').matches) { camera.position.copy(e.p); ctl.target.copy(e.t); move = null; }
-    else move = { s: performance.now(), p0: camera.position.clone(), t0: ctl.target.clone(), ...e };
+    mark(n); const e = place(VIEWS[n]); if (window.VIEW && VIEW.toward) VIEW.toward(e); else if (n === 'full') Start.frame(e, camera.aspect);
+    if (instant || matchMedia('(prefers-reduced-motion: reduce)').matches) { zoom(e.f); camera.position.copy(e.p); ctl.target.copy(e.t); move = null; }
+    else move = { s: performance.now(), p0: camera.position.clone(), t0: ctl.target.clone(), f0: camera.fov, ...e };
     dirty = 3; run();
   }
   buttons.forEach(b => b.onclick = () => go(b.dataset.v));
   ctl.addEventListener('start', () => { move = null; }); ctl.addEventListener('change', () => { dirty = 3; });
-  let scale = 2; function size() { const w = innerWidth, h = innerHeight; renderer.setPixelRatio(Math.min(devicePixelRatio, scale)); renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); dirty = 3; run(); }
+  let scale = 2, ratio = 0, room = null; function fit() { if (ratio && ratio !== renderer.getPixelRatio()) renderer.setPixelRatio(ratio); ratio = 0; if (room) { renderer.setSize(...room); room = null; } } function size() { const w = innerWidth, h = innerHeight; ratio = Math.min(devicePixelRatio, scale); room = [w, h]; camera.aspect = w / h; camera.updateProjectionMatrix(); dirty = 3; run(); }
   addEventListener('resize', () => { size(); if (!q.has('shot')) go(current, true); });
   function limits() {   // stay above the floor at any distance
     const d = camera.position.distanceTo(ctl.target); ctl.maxPolarAngle = q.has('flat') ? Math.PI : Math.acos(Math.max(-1, Math.min(1, (.05 - ctl.target.y) / d))); ctl.minPolarAngle = .12;
   }
   // The loop runs only while something changes: any input starts it, and it stops by itself a moment after the last change. A hidden tab stops it at once.
-  let warmup = 2, handle = 0, calm = 0, drawn = 0, slow = 0, trial = null, keep = 0, usual = 1e9; const GAP = 1000 / 60 - 3;
+  let warmup = 2, handle = 0, calm = 0, drawn = 0; const GAP = 1000 / 60 - 3;
   function run() { calm = 0; if (!handle && !document.hidden && started) { last = performance.now(); handle = requestAnimationFrame(loop); } }
   function loop(now) {
     handle = requestAnimationFrame(loop); if (now - drawn < GAP) return;   // 60 frames are enough on a 120 Hz screen
     const gap = now - drawn; drawn = now; frame(now);
-    if (moving() || move || dirty > 0 || held.size || neon.k || hall.on || eyes.pending(now)) calm = 0; else if (++calm > 20) { cancelAnimationFrame(handle); handle = 0; trial = null; if (scale < 2) { scale = 2; slow = 0; sharpen(); renderer.render(scene, camera); } return; }
-    // sharpness follows the real frame rate: lower only on a machine that cannot keep up, full again at rest
-    if (gap < 200 && calm === 0) {
-      mean += (gap - mean) * .12; slow = gap > 22 ? slow + 1 : Math.max(0, slow - .25);
-      if (trial && ++trial.n > 24) { if (mean > trial.mean * .88) { scale = trial.scale; keep = now + 60000; usual = trial.mean; sharpen(); } trial = null; slow = 0; }   // it did not help (the browser itself holds 30 frames on battery): stay sharp
-      else if (!trial && slow > 12 && scale > 1 && (now > keep || mean > usual * 1.4)) { trial = { mean, scale, n: 0 }; scale = scale > 1.5 ? 1.5 : scale > 1.25 ? 1.25 : 1; slow = 0; sharpen(); }
-    }
+    if (moving() || move || dirty > 0 || held.size || neon.k || eyes.pending(now) || glasses.busy) calm = 0; else if (++calm > 20) { cancelAnimationFrame(handle); handle = 0; if (scale < 2) { scale = 2; P.slow = P.good = 0; sharpen(); fit(); renderer.render(scene, camera); } return; }
+    if (gap < 200 && calm === 0 && BOOT.ready) pace(gap, now);
   }
-  let mean = 16; function sharpen() { const r = Math.min(devicePixelRatio, scale); if (Math.abs(r - renderer.getPixelRatio()) > .01) { renderer.setPixelRatio(r); dirty = Math.max(dirty, 1); } }
+  // Sharpness follows the real frame rate: a loaded computer shows a softer picture, not a slide show. A step up that turns out too expensive is taken back, and the next try waits longer.
+  const STEPS = [2, 1.7, 1.45, 1.2, 1], P = { at: 0, slow: 0, good: 0, wait: 3000, from: 0, rose: -1e9, keep: 0 };
+  function pace(gap, now) {
+    if (held.size) { P.hold = now + 3000; mean = 16; P.slow = P.good = 0; } if (now < (P.hold || 0)) return;   // sharpness stays as it is while he is pulled and swings back
+    mean += (Math.min(gap, 80) - mean) * .15; P.slow = gap > 20.5 ? P.slow + 1 : Math.max(0, P.slow - .5); P.good = mean < 18.2 ? P.good + gap : 0; const i = STEPS.indexOf(scale), max = STEPS.findIndex(s => s <= devicePixelRatio);
+    const set = k => { if (STEPS[k] === scale) return; scale = STEPS[k]; P.at = now; P.slow = P.good = 0; sharpen(); };
+    if (P.slow > 9 && mean > 20 && now - P.at > 450 && now > P.keep) {
+      if (now - P.rose < 2500) P.wait = Math.min(60000, P.wait * 2); if (scale === 2 || i <= max) P.from = mean;
+      if (i < STEPS.length - 1) set(Math.max(i, max < 0 ? i : max) + 1); else if (mean > P.from * .9) { P.keep = now + 60000; P.wait = 3000; set(0); }   // softer did not help (the browser itself holds 30 frames on battery): stay sharp
+    } else if (scale < 2 && P.good > P.wait) { P.rose = now; set(i - 1); } else if (P.wait > 3000 && now - P.rose > 20000 && P.good > 15000) P.wait = 3000;
+  }
+  let mean = 16; function sharpen() { const r = Math.min(devicePixelRatio, scale); if (Math.abs(r - (ratio || renderer.getPixelRatio())) > .01) { ratio = r; dirty = Math.max(dirty, 1); } }   // applied right before the next picture: resizing clears the canvas
   let away = false, quiet = []; let started = false; for (const n of ['pointermove', 'pointerdown', 'pointerup', 'pointercancel', 'wheel', 'touchstart', 'keydown', 'click', 'focus']) addEventListener(n, () => run(), { capture: true, passive: true });
   document.addEventListener('visibilitychange', () => { if (document.hidden) { cancelAnimationFrame(handle); handle = 0; } else { dirty = 3; run(); } });
   let faults = 0;
   function frame(now) { try { draw(now); } catch (e) { if (faults++ < 3) console.error(e); blend = null; held.clear(); if (ph) ph.reset(); } }   // an error costs one frame, not the whole loop
   function draw(now) {
     if (now) animate(now);
-    if (move) { const k = Math.min(1, (performance.now() - move.s) / 900), e = k < .5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+    if (move) { const k = Math.min(1, (performance.now() - move.s) / 900), e = k < .5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2; zoom(move.f0 + (move.f - move.f0) * e);
       // travel around the figure instead of through it
       const o0 = move.p0.clone().sub(move.t0), o1 = move.p.clone().sub(move.t), s0 = new T.Spherical().setFromVector3(o0), s1 = new T.Spherical().setFromVector3(o1); let dt = s1.theta - s0.theta; dt = Math.atan2(Math.sin(dt), Math.cos(dt));
       ctl.target.lerpVectors(move.t0, move.t, e); camera.position.setFromSphericalCoords(s0.radius * Math.pow(s1.radius / s0.radius, e), s0.phi + (s1.phi - s0.phi) * e, s0.theta + dt * e).add(ctl.target); if (k === 1) move = null; dirty = 3; }
     if (started) play(now || performance.now()); limits(); ctl.update();
     const tnow = performance.now();
-    const looks = eyes.update(tnow);
-    if (dirty > 0) { mood(); thin(); if (neon.k || warmup) neon.silhouettes(renderer, scene, warmup || neon.k < .1); renderer.render(scene, camera); dirty--; if (warmup && !--warmup) { for (const k in halo) halo[k].visible = false; } } else if (looks) glance();
+    if (glasses.update(tnow)) dirty = Math.max(dirty, 1); if (glasses.on || glasses.busy) glasses.place(); jerk(tnow); const looks = eyes.update(tnow);
+    if (dirty > 0) { fit(); mood(); thin(); detail(); Environment.follow(rig); Environment.shadows(renderer, scene, warmup); renderer.render(scene, camera); dirty--; if (warmup && !--warmup) { for (const k in halo) halo[k].visible = false; } } else if (looks) glance();
   }
+  // a sudden pull of the head makes him blink
+  const wasAt = new T.Vector3(), nowAt = new T.Vector3(); let headT = 0, headV = 0, jerkAt = 0; function jerk(t) { nowAt.copy(eyes.mid).applyMatrix4(headM.value); const dt = (t - headT) / 1000; headT = t; if (dt > .1 || dt < .004) { wasAt.copy(nowAt); headV = 0; return; } const v = nowAt.distanceTo(wasAt) / dt; wasAt.copy(nowAt); if (v > .75 && headV <= .75 && t - jerkAt > 1400) { jerkAt = t; eyes.blink(false); } headV = v; }
   // Only the gaze moved: redraw the small rectangle around the eyes, or nothing when they are out of sight.
   const eyeBox = [], corner = new T.Vector3(); for (const x of [-.056, .054]) for (const y of [-.020, .022]) for (const z of [.055, .118]) eyeBox.push([eyes.mid.x + x, eyes.mid.y + y, z]);
   function glance() {
     const el = renderer.domElement, r = renderer.getPixelRatio(), W = el.width / r, H = el.height / r, H4 = headM.value.elements, d = corner.copy(eyes.mid).applyMatrix4(headM.value), to = camera.position.clone().sub(d).normalize(); if (to.x * H4[8] + to.y * H4[9] + to.z * H4[10] < -.35) return;
     let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9; for (const p of eyeBox) { corner.set(...p).applyMatrix4(headM.value).project(camera); x0 = Math.min(x0, corner.x); x1 = Math.max(x1, corner.x); y0 = Math.min(y0, corner.y); y1 = Math.max(y1, corner.y); }
     const X0 = Math.max(0, Math.floor((x0 + 1) / 2 * W) - 3), X1 = Math.min(W, Math.ceil((x1 + 1) / 2 * W) + 3), Y0 = Math.max(0, Math.floor((y0 + 1) / 2 * H) - 3), Y1 = Math.min(H, Math.ceil((y1 + 1) / 2 * H) + 3)   /* from the bottom edge */; if (X1 <= X0 || Y1 <= Y0) return;
-    const off = away || to.y > .5 || to.y < -.2 ? [] : quiet.filter(o => o.visible); off.forEach(o => { o.visible = false; }); renderer.setScissor(X0, Y0, X1 - X0, Y1 - Y0); renderer.setScissorTest(true); renderer.render(scene, camera); renderer.setScissorTest(false); off.forEach(o => { o.visible = true; });
+    const off = away || to.y > .5 || to.y < -.2 || headM.value.elements[5] < .985 ? [] : quiet.filter(o => o.visible); off.forEach(o => { o.visible = false; }); renderer.setScissor(X0, Y0, X1 - X0, Y1 - Y0); renderer.setScissorTest(true); renderer.render(scene, camera); renderer.setScissorTest(false); off.forEach(o => { o.visible = true; });
   }
   eyes.wake = run; size();
-  try { await Promise.all([part('body', .5), part('head', .3), part('face', .22), part('shoeL', .4).then(() => part('shoeR')), strands().then(o => { hair = o; })]); const hands = makeHands(rig, bytes, neon); hands.forEach(o => Load.free(o.geometry)); scene.add(...hands); quiet = [...hands, ...['body', 'shoeL', 'shoeR'].map(n => scene.getObjectByName(n))]; }
-  catch (e) { load.textContent = 'Не удалось загрузить модель. Проверь, что рядом лежит папка data.'; console.error(e); return; }
-  go('full', true); renderer.shadowMap.needsUpdate = true; setHair(q.has('hair') ? q.get('hair') !== '0' : HAIR_LAYER);
+  try { if (BOOT.lite) for (const n of ['body', 'head', 'face']) part(n, .3, Lite.stub(n)).then(o => { scene.remove(o); o.geometry.dispose(); }); const soon = makeHands(rig, bytes, neon).then(l => { l.forEach(o => renderer.compile(o, camera, scene)); return l; }); await Promise.all([part('body', .5), part('head', .3), part('face', .22), part('shoeL', .4).then(() => part('shoeR')), strands().then(o => { hair = o; })]); const hands = await soon; hands.forEach(o => Load.free(o.geometry)); scene.add(...hands); quiet = [...hands, ...['body', 'shoeL', 'shoeR'].map(n => scene.getObjectByName(n))]; }
+  catch (e) { load.textContent = 'Could not load the model. Check the connection and reload the page.'; console.error(e); return; }
+  Start.begin(rig); go('full', true); renderer.shadowMap.needsUpdate = true; setHair(q.has('hair') ? q.get('hair') !== '0' : HAIR_LAYER);
   if (q.has('flat')) {   // inspection mode: bright background, no lighting (flat=clay shades the bare geometry)
     scene.background = new T.Color(0x2fd46f); floor.visible = lamp.visible = false;
     scene.traverse(o => { if (o.isMesh && DATA[o.name] && o.name !== 'hair') o.material = q.get('flat') === 'clay' || q.get('flat') === 'form' ? new T.MeshNormalMaterial({ side: T.DoubleSide }) : new T.MeshBasicMaterial({ map: materials[o.name].map, side: T.DoubleSide }); });
@@ -209,22 +277,24 @@
   }
   // ------------------------------------------------ body physics and hair, fixed step
   let ph = null, acc = 0, last = 0, blend = null, lampTurn = 0; const DT = 1 / 120;
-  function tick() { const loose = ph.awake || blend || rig.restless; if (ph.awake) { ph.step(); ph.step(); } if (loose) { rig.loosen(DT, ph.grabs); if (ph.awake) ph.read(); else rig.upload(); } rig.matrix('head', headM.value); if (sim && hair.visible) sim.step(DT, headM.value.elements); }
-  const moving = () => ph && (ph.awake || blend || rig.restless || (sim && hair.visible && !(sim.still > .4)));
+  function tick() { const loose = ph.awake || blend || rig.restless; if (ph.awake) { ph.step(); ph.step(); } if (loose) { rig.loosen(DT, ph.grabs); if (ph.awake) ph.read(); else rig.upload(); } rig.matrix('head', headM.value); if (sim && hair.visible) { sim.step(DT, headM.value.elements); lock.step(DT, headM.value.elements); } }
+  const moving = () => ph && (ph.awake || blend || rig.restless || (sim && hair.visible && !rig.settled && !(sim.still > .4 && lock.still > .2)));
   // the body plays: sound.js gets its movement once per frame, the lamp answers the notes a little while he moves
-  const sound = new Sound(); let litAt = 0; glow0 = glow.material.color.clone();
+  const sound = await Sound.make(); let litAt = 0; glow0 = glow.material.color.clone();
   // a faint light where the sound comes from; it swells and fades slowly, so quick notes melt into one glow
-  const halo = {}; { const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d'), g = x.createRadialGradient(32, 32, 0, 32, 32, 32); g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(.35, 'rgba(255,255,255,.35)'); g.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = g; x.fillRect(0, 0, 64, 64); const map = new T.CanvasTexture(c); for (const [k, size] of Object.entries({ head: .55, armR: .38, armL: .38, core: .75, legL: .5, legR: .5, shoeL: .4, shoeR: .4 })) { const o = halo[k] = new T.Sprite(new T.SpriteMaterial({ map, blending: T.AdditiveBlending, depthTest: false, depthWrite: false, transparent: true, opacity: 0 })); o.scale.setScalar(size); o.renderOrder = 9; o.raycast = () => {}; scene.add(o); } }
-  function halos(on) { const v = on ? sound.shine() : {}; let any = false; for (const k in halo) { const o = halo[k], w = Math.min(1, v[k] || 0) * sound.S.body.glow, m = o.material; m.opacity += (w - m.opacity) * (w > m.opacity ? .14 : .05); if (m.opacity < .004 && !w) { any = any || o.visible; o.visible = false; m.opacity = 0; continue; } any = o.visible = true; o.position.copy(rig.pos[rig.id[Sound.TIP[k]]]); neon.tint(k, m.color); } if (any) dirty = Math.max(dirty, 1); }
+  const halo = {}; { const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d'), g = x.createRadialGradient(32, 32, 0, 32, 32, 32); g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(.35, 'rgba(255,255,255,.35)'); g.addColorStop(1, 'rgba(255,255,255,0)'); x.fillStyle = g; x.fillRect(0, 0, 64, 64); const map = new T.CanvasTexture(c); for (const [k, size] of Object.entries({ head: .85, armR: .38, armL: .38, core: .75, legL: .5, legR: .5, shoeL: .4, shoeR: .4 })) { const o = halo[k] = new T.Sprite(new T.SpriteMaterial({ map, blending: T.AdditiveBlending, depthTest: false, depthWrite: false, transparent: true, opacity: 0 })); o.scale.setScalar(size); o.renderOrder = 9; o.raycast = () => {}; scene.add(o); } }
+  // place of a joint in the room: while he is pulled away from the gear, rig.pos counts from his own place
+  const spot = new T.Vector3(), inRoom = i => { const w = window.WALKER; spot.copy(rig.pos[i]); return w && w.state === 'pull' ? w.outP(spot) : spot; };
+  function halos(on) { const v = on ? sound.shine() : {}; let any = false; for (const k in halo) { const o = halo[k], w = Math.min(1, v[k] || 0) * sound.S.body.glow * (k === 'head' ? .3 : 1), m = o.material; m.opacity += (w - m.opacity) * (w > m.opacity ? .14 : .05); if (m.opacity < .004 && !w) { any = any || o.visible; o.visible = false; m.opacity = 0; continue; } any = o.visible = true; o.position.copy(inRoom(rig.id[Sound.TIP[k]])); neon.tint(k, m.color); } if (any) dirty = Math.max(dirty, 1); }
   function play(now) {
-    if (ph) sound.sense(rig, ph, camera, sim ? sim.energy : 0, now); halos(ph && (ph.awake || blend)); const dt = Math.min(.1, Math.max(.001, (now - litAt) / 1000)); litAt = now; const lit = neon.step(dt, camera, rig.pos[rig.id.pelvis], ph, sound); if (hall.step(dt, camera, neon, ph, sound) || lit) dirty = Math.max(dirty, 1);
+    if (ph) sound.sense(rig, ph, camera, sim ? sim.energy : 0, now); halos(ph && (ph.awake || blend || sound.playing)); const dt = Math.min(.1, Math.max(.001, (now - litAt) / 1000)); litAt = now; const lit = neon.step(dt, camera, inRoom(rig.id.pelvis), ph, sound); if (lit) dirty = Math.max(dirty, 1);
   }
   function animate(now) {
     const dt = Math.min(.05, (now - last) / 1000); last = now; if (!moving()) { acc = 0; return; }
-    acc += dt; const t0 = performance.now(); for (let k = 0; k < 6 && acc >= DT; k++) { tick(); acc -= DT; if (performance.now() - t0 > 22) break; } if (acc >= DT) acc = 0;   // a slow machine sees slow motion, never a growing backlog
+    acc += dt; const t0 = performance.now(); rig.hold = true; for (let k = 0; k < 6 && acc >= DT; k++) { tick(); acc -= DT; if (performance.now() - t0 > 22) break; } rig.hold = false; if (rig.due) { rig.due = false; rig.upload(); } if (acc >= DT) acc = 0;   // a slow machine sees slow motion, never a growing backlog
     if (!held.size && !blend && (!ph.awake || ph.alone > 7) && ph.error() > 5e-4) resetPose();   // nothing is held: always finish exactly in the stance
     if (blend) { const k = Math.min(1, Math.max(0, (now - blend.t) / blend.T)), e = k * k * (3 - 2 * k); const free = !held.size && !ph.grabs.size && !ph.push.length; if (free) ph.reset(); ph.read(); rig.ease(blend, 1 - e); if (k === 1) { blend = null; if (free) ph.awake = false; } }   // the stance itself is the end: asleep, not sagging and reset again
-    if (sim) { sim.write(); guideTex.value.needsUpdate = true; } lamps[lampTurn++ % lamps.length].shadow.needsUpdate = true; away = ph.error() > .02; dirty = Math.max(dirty, 1);
+    if (sim) { sim.write(); lock.write(); guideTex.value.needsUpdate = lockTex.value.needsUpdate = true; } if (lampTurn++ % (BOOT.lite ? 2 : 1) === 0) lamps[0].shadow.needsUpdate = true; away = ph.error() > .02; dirty = Math.max(dirty, 1);
   }
   function shake() { if (ph) ph.shake(); sound.shake(); neon.next(); run(); }
   function resetPose() { if (!ph) return; blend = { t: performance.now(), T: 320 + 900 * Math.min(1, ph.error()), ...rig.local() }; held.clear(); ph.reset(); run(); }
@@ -233,21 +303,22 @@
   const aim = e => { const b = cv.getBoundingClientRect(); ndc.set((e.clientX - b.left) / b.width * 2 - 1, 1 - (e.clientY - b.top) / b.height * 2); caster.setFromCamera(ndc, camera); return caster.ray; };
   cv.addEventListener('pointerdown', e => {
     if (replay || !ph || e.button > 0) return;
-    if (e.pointerType === 'touch' && held.size) { const [id, g] = [...held][0]; held.clear(); ph.release(id); replay = true; cv.dispatchEvent(new PointerEvent('pointerdown', { pointerId: id, pointerType: 'touch', clientX: g.x, clientY: g.y, button: 0, buttons: 1, bubbles: true })); replay = false; return; }
+    if (e.pointerType === 'touch' && held.size) { const [id, g] = [...held][0]; held.clear(); const was = ph.grabs.get(id); ph.release(id); if (was) { sound.release(was.name); if (sound.undo && performance.now() - g.t < Sound.SET.undo) sound.undo(was.name); } replay = true; cv.dispatchEvent(new PointerEvent('pointerdown', { pointerId: id, pointerType: 'touch', clientX: g.x, clientY: g.y, button: 0, buttons: 1, bubbles: true })); replay = false; return; }
     const r = aim(e), h = ph.pick(r.origin, r.direction); if (!h) return;
-    e.stopImmediatePropagation(); e.preventDefault(); move = null; ph.grab(e.pointerId, h.bone, h.point); sound.grab(h.name, ndc.x); held.set(e.pointerId, { p: h.point.clone(), x: e.clientX, y: e.clientY }); try { cv.setPointerCapture(e.pointerId); } catch {} cv.style.cursor = 'grabbing';
+    e.stopImmediatePropagation(); e.preventDefault(); move = null; ph.grab(e.pointerId, h.bone, h.point); sound.grab(h.name, ndc.x); held.set(e.pointerId, { p: h.point.clone(), x: e.clientX, y: e.clientY, t: performance.now() }); try { cv.setPointerCapture(e.pointerId); } catch {} cv.style.cursor = 'grabbing';
   }, true);
   cv.addEventListener('pointermove', e => {
     const g = held.get(e.pointerId); if (!g) { if (e.pointerType === 'mouse' && !e.buttons && ph) { const r = aim(e); cv.style.cursor = ph.pick(r.origin, r.direction) ? 'grab' : 'default'; } return; }
     if ((e.pointerType === 'mouse' && !e.buttons) || e.clientX < 0 || e.clientY < 0 || e.clientX > innerWidth || e.clientY > innerHeight) return drop(e);   // button released elsewhere, or the pointer left the window
-    e.stopImmediatePropagation(); g.x = e.clientX; g.y = e.clientY; const r = aim(e); plane.setFromNormalAndCoplanarPoint(camera.getWorldDirection(nrmP), g.p); if (r.intersectPlane(plane, hitP)) ph.move(e.pointerId, hitP);
+    e.stopImmediatePropagation(); const far = Gestures.longer(e, g); g.x = e.clientX; g.y = e.clientY; const r = aim(far); plane.setFromNormalAndCoplanarPoint(camera.getWorldDirection(nrmP), g.p); if (r.intersectPlane(plane, hitP)) ph.move(e.pointerId, hitP);
   }, true);
   // the gaze follows the pointer and comes home after a pause
   addEventListener('pointermove', e => { aim(e); eyes.look(ndc.x, ndc.y, performance.now()); }, true); addEventListener('pointerdown', e => { aim(e); eyes.look(ndc.x, ndc.y, performance.now()); }, true);
   for (const n of ['pointerup', 'pointercancel']) addEventListener(n, e => { if (e.pointerType !== 'mouse') eyes.home(); }, true); document.documentElement.addEventListener('pointerleave', () => { eyes.home(); run(); }); addEventListener('blur', () => { eyes.home(); run(); });
-  const drop = e => { if (!held.has(e.pointerId)) return; e.stopImmediatePropagation(); held.delete(e.pointerId); const was = ph.grabs.get(e.pointerId); ph.release(e.pointerId); if (was) sound.release(was.name); cv.style.cursor = 'grab'; }; cv.addEventListener('pointerup', drop, true); for (const n of ['pointercancel', 'lostpointercapture']) cv.addEventListener(n, drop, true);
+  const drop = e => { if (!held.has(e.pointerId)) return; e.stopImmediatePropagation(); held.delete(e.pointerId); const was = ph.grabs.get(e.pointerId); ph.release(e.pointerId); if (was) sound.release(was.name); run(); cv.style.cursor = 'grab'; }; cv.addEventListener('pointerup', drop, true); for (const n of ['pointercancel', 'lostpointercapture']) cv.addEventListener(n, drop, true);
   const dropAll = () => { held.clear(); if (ph) { const g = [...ph.grabs.values()]; ph.releaseAll(); g.forEach(x => sound.release(x.name)); } cv.style.cursor = 'default'; }; addEventListener('blur', dropAll); addEventListener('pagehide', dropAll); document.addEventListener('visibilitychange', () => { if (document.hidden) dropAll(); }); document.documentElement.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') dropAll(); });
-  document.getElementById('shake').onclick = shake; document.getElementById('reset').onclick = resetPose;
+  { const b = document.getElementById('glasses'); let bare = null, worn = null; b.onclick = () => { b.setAttribute('aria-pressed', wear()); }; glasses.seat = v => { if (lock) { bare = bare || lock.sdf.d; worn = worn || glasses.field(lock.sdf); lock.sdf.d = v ? worn : bare; lock.edge = v; lock.still = 0; } dirty = 3; }; var wear = on => { const v = glasses.toggle(on); dirty = 3; run(); return v; }; }
+  document.getElementById('shake').onclick = shake; document.getElementById('reset').onclick = () => { if (sound.clear) sound.clear(); resetPose(); };
   const POSES = {   // degrees: x forward/back, y twist, z sideways
     hang: { upperL: [0, 0, -34], upperR: [0, 0, 34], foreL: [0, 0, -14], foreR: [0, 0, 14] },
     up: { clavL: [0, 0, 20], upperL: [0, 0, 100], clavR: [0, 0, -20], upperR: [0, 0, -100] },
@@ -256,14 +327,15 @@
     knee: { thighL: [-85, 0, 0], shinL: [95, 0, 0], footL: [15, 0, 0], upperL: [0, 0, -34], upperR: [0, 0, 34] },
     back: { thighR: [20, 0, 0], shinR: [80, 0, 0], footR: [25, 0, 0], toeR: [-35, 0, 0], neck: [0, 25, 0], head: [10, 30, 0], upperL: [0, 0, -34], upperR: [0, 0, 34] },
     side: { spine1: [0, 0, 12], spine2: [0, 0, 12], chest: [0, 12, 12], neck: [0, 0, 15], head: [0, 0, 10], thighR: [0, 0, -35], upperL: [0, 0, -34], upperR: [0, 0, 34] } };
-  if (q.has('pose')) { const l = {}; for (const [k, a] of Object.entries(POSES[q.get('pose')])) l[k] = new T.Quaternion().setFromEuler(new T.Euler(...a.map(v => v * Math.PI / 180))); rig.fk(l); rig.matrix('head', headM.value); for (let i = 0; i < 400; i++) sim.step(DT, headM.value.elements); sim.write(); guideTex.value.needsUpdate = true; renderer.shadowMap.needsUpdate = true; }
+  if (q.has('turn')) { const a = q.get('turn').split(',').map(Number); POSES[q.get('pose')] = { neck: a.slice(0, 3), head: a.slice(3, 6) }; }   // neck and head in degrees, for checks
+  if (q.has('pose')) { const l = {}; for (const [k, a] of Object.entries(POSES[q.get('pose')])) l[k] = new T.Quaternion().setFromEuler(new T.Euler(...a.map(v => v * Math.PI / 180))); rig.fk(l); rig.matrix('head', headM.value); for (let i = 0; i < 400; i++) { sim.step(DT, headM.value.elements); lock.step(DT, headM.value.elements); } sim.write(); lock.write(); guideTex.value.needsUpdate = lockTex.value.needsUpdate = true; renderer.shadowMap.needsUpdate = true; }
   const casting = () => { const l = []; scene.traverse(o => { if (o.isMesh && o.castShadow && o.name !== 'hair') l.push(o); }); neon.casters(l, s => rig.patch(s)); }; casting();
-  const reveal = () => { started = true; load.classList.add('off'); }; if (!q.has('shot') && !q.has('pose')) { rig.fk({}); rig.matrix('head', headM.value); for (let i = 0; i < 3; i++) { dirty = 1; frame(); } reveal(); await new Promise(r => requestAnimationFrame(() => setTimeout(r))); }   // the picture first, the physics right after it
-  if (!q.has('pose') && window.JOLT) try { ph = new Physics(await JOLT, rig, DATA.rig.hull); rig.matrix('head', headM.value); for (let i = 0; i < 12; i++) sim.step(DT, headM.value.elements); sim.write(); guideTex.value.needsUpdate = true; } catch (e) { console.error('physics unavailable', e); rig.fk({}); }
+  const reveal = () => { started = true; load.classList.add('off'); }; if (!q.has('shot') && !q.has('pose')) { if (!Start.on) rig.fk({}); rig.matrix('head', headM.value); for (let i = 0; i < 3; i++) { dirty = 1; frame(); } reveal(); await new Promise(r => requestAnimationFrame(() => setTimeout(r))); }   // the picture first, the physics right after it
+  await BOOT.later(); if (!q.has('pose') && window.JOLT) try { ph = new Physics(await JOLT, rig, DATA.rig.hull); Start.hold(ph, rig); rig.matrix('head', headM.value); for (let i = 0; i < 12; i++) sim.step(DT, headM.value.elements); for (let i = 0; i < (BOOT.lite ? 90 : 300); i++) lock.step(DT, headM.value.elements); sim.write(); lock.write(); guideTex.value.needsUpdate = lockTex.value.needsUpdate = true; } catch (e) { console.error('physics unavailable', e); rig.fk({}); }
   renderer.shadowMap.autoUpdate = true; lamps.forEach(l => { l.shadow.autoUpdate = false; l.shadow.needsUpdate = true; });
-  if (q.has('shot')) { const v = { ...VIEWS[q.get('shot')] }; if (q.get('h')) v.h = v.w = +q.get('h'); if (q.get('t')) v.t = q.get('t').split(',').map(Number); const e = place(v, +(q.get('az') || 0), +(q.get('el') || v.el)); camera.position.copy(e.p); ctl.target.copy(e.t); if (q.get('d')) camera.position.sub(ctl.target).multiplyScalar(+q.get('d')).add(ctl.target); ctl.maxDistance = 20; ctl.enableDamping = false; document.getElementById('bar').hidden = !q.has('ui'); if (!q.has('ui')) document.getElementById('bar').style.display = 'none'; load.remove(); for (let i = 0; i < 3; i++) { dirty = 1; frame(); } }
-  { const b = document.getElementById('sound'); b.onclick = () => b.setAttribute('aria-pressed', sound.toggle()); for (const n of ['pointerup', 'touchend', 'click', 'keydown']) addEventListener(n, () => { if (sound.on && sound.state === 'on' && sound.ctx.state !== 'running') sound.wake(); }, { capture: true, passive: true });   // a phone lets sound start only when the first touch ends
-    document.addEventListener('visibilitychange', () => { if (document.hidden) sound.rest(.03); }); addEventListener('pagehide', () => sound.rest(.02)); sound.prepare(); }
-  casting(); warmup = 2; reveal(); dirty = 3; run(); for (const n of ['body', 'head', 'face', 'hair', 'shoeL', 'shoeR']) DATA[n] = {}; delete DATA.hands; if (q.has('gaze')) eyes.force(...q.get('gaze').split(',').map(Number)); window.VIEW = { run, lashes, get looping() { return !!handle; }, eyes, setHair, shake, resetPose, rig, get ph() { return ph; }, get sim() { return sim; }, scene, camera, ctl, renderer, go, sound, neon, hall };
+  if (q.has('shot')) { const v = { ...VIEWS[q.get('shot')] }; if (q.get('h')) v.h = v.w = +q.get('h'); if (q.get('t')) v.t = q.get('t').split(',').map(Number); const e = place(v, +(q.get('az') || 0), +(q.get('el') || v.el)); zoom(e.f); camera.position.copy(e.p); ctl.target.copy(e.t); if (q.get('d')) camera.position.sub(ctl.target).multiplyScalar(+q.get('d')).add(ctl.target); ctl.maxDistance = 20; ctl.enableDamping = false; document.getElementById('bar').hidden = !q.has('ui'); if (!q.has('ui')) document.getElementById('bar').style.display = 'none'; load.remove(); for (let i = 0; i < 3; i++) { dirty = 1; frame(); } }
+  { const b = document.getElementById('sound'); b.onclick = () => b.setAttribute('aria-pressed', sound.toggle()); for (const n of ['pointerup', 'touchend', 'click', 'keydown']) addEventListener(n, () => { if (sound.on && sound.ctx && sound.ctx.state !== 'running' && (sound.state === 'on' || (sound instanceof Ember && !sound.unlocked))) sound.wake(); }, { capture: true, passive: true });   // a phone lets sound start only when the first touch ends
+    document.addEventListener('visibilitychange', () => { if (document.hidden) sound.rest(.03); else if (sound.latched && sound.latched.size) { sound.rest(); run(); } }); addEventListener('pagehide', () => sound.rest(.02)); sound.prepare(); }
+  casting(); warmup = 2; reveal(); dirty = 3; run(); for (const n of ['body', 'head', 'face', 'hair', 'shoeL', 'shoeR']) DATA[n] = {}; delete DATA.hands; if (q.has('gaze')) eyes.force(...q.get('gaze').split(',').map(Number)); if (!q.has('shot') && !q.has('gaze')) eyes.live(); window.VIEW = { run, glasses, wear, lashes, setLock, get looping() { return !!handle; }, eyes, setHair, shake, resetPose, rig, get ph() { return ph; }, get sim() { return sim; }, get lock() { return lock; }, scene, camera, ctl, renderer, go, sound, neon };
   if (q.has('bench')) { const gl = renderer.getContext(), px = new Uint8Array(4); for (let i = 0; i < 30; i++) { renderer.render(scene, camera); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); } const t = performance.now(); for (let i = 0; i < 60; i++) { camera.position.applyAxisAngle(new T.Vector3(0, 1, 0), .1); camera.lookAt(ctl.target); renderer.render(scene, camera); gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); } console.log('BENCH ms/frame', ((performance.now() - t) / 60).toFixed(1), renderer.domElement.width + 'x' + renderer.domElement.height, 'tris', renderer.info.render.triangles); }
 })();

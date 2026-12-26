@@ -1,5 +1,6 @@
 // While a part of the body is held, two coloured lights fixed to the view take over from the lamp; the sound drives them.
 class Neon {
+  static SHADE = .22;   // part of the skin's brightness that comes from its shape; the rest is the scan as it is
   static SET = {
     strength: 1.25,                    // of both coloured lights
     fadeIn: .6, fadeOut: 4,         // seconds to full colour after a grab, back to the usual light after the release
@@ -8,15 +9,15 @@ class Neon {
     bloom: .45,                     // how much a drum lifts the light; pulses closer than gap seconds are left out
     gap: .36,
     aside: 1.65, behind: .55, height: 1.60,   // place of the lights around him, metres
-    face: { fill: 1,                // soft frontal light on the head, comes with the neon and always from the viewer's side
-            warm: 0xffe4da, from: [.30, .34, .89],   // its colour and direction seen from the camera: right, up, towards the viewer
-            rim: .92, pale: .36,    // coloured light on the edges of the face; how much paler it is than on the clothes
-            aside: 1.45, behind: 1.75, smooth: .7,   // the coloured lights stand further back for the face; how much of the pores is smoothed
+    face: { fill: .78,                // soft frontal light on the head, comes with the neon and always from the viewer's side
+            warm: 0xfff1e6, from: [.30, .34, .89],   // its colour and direction seen from the camera: right, up, towards the viewer
+            rim: .55, pale: .42,    // coloured light on the edges of the face; how much paler it is than on the clothes
+            aside: 1.45, behind: 1.75, smooth: .1,   // the coloured lights stand further back for the face; how much of the pores is smoothed
             instead: 0xa98cff },    // replaces green on the skin
     shadow: { strength: .90, length: 1, softness: 1,   // two shadows on the floor, one from each side
               lag: 1.1, drift: 4,   // seconds behind the camera, degrees of slow swaying
               reach: .017 },        // faint neutral light on the outer floor that lets them be seen
-    // [left of the view, right of the view], one pair per variant; "Встряхнуть" goes to the next variant
+    // [left of the view, right of the view], one pair per variant; "Shake" goes to the next variant
     palettes: {
       core: [[0xff2230, 0x7a35ff], [0x2a4dff, 0xff2438], [0x22e07a, 0x8a35ff]],
       armR: [[0xff2aa0, 0x2a55ff], [0x3a50ff, 0xff2a78], [0x8a35ff, 0x25d890]],
@@ -42,6 +43,7 @@ class Neon {
   step(dt, camera, middle, ph, sound) {
     const S = Neon.SET, ease = (a, b, tau) => a + (b - a) * (1 - Math.exp(-dt / tau)), on = {}; let pull = 0, any = false;
     if (ph) for (const g of ph.grabs.values()) { const k = Sound.part(g.name); on[k] = 1; any = true; pull = Math.max(pull, Math.min(1, g.target.distanceTo(g.from) / .55)); }
+    if (sound.lit) { if (any) pull = Math.max(pull, .7); for (const k of sound.lit()) { on[k] = 1; any = true; pull = Math.max(pull, .35); } }   // parts that are on; stronger while one is held
     if (!any && !this.k) return false;
     const fresh = any && this.k < .02; this.k = ease(this.k, any ? 1 : 0, any ? S.fadeIn / 3 : S.fadeOut / 3.4); if (!any && this.k < .004) { this.k = 0; this.lights.forEach(l => { l.intensity = 0; }); this.u.nOn.value = this.u.fAdd.value = 0; this.u.fS.value.set(0, 0); this.az = null; this.weight = {}; this.melt = this.bump = this.pulse = 0; return true; }
     this.pull = ease(this.pull, pull, .15);
@@ -68,17 +70,26 @@ class Neon {
   /** Skin of the head (face: true, false for the back of the head) and of the hands ('hand'): no direct side lights, but pale rims at the edges and a soft light from the viewer; the middle of the face stays clean. */
   skin(s, face) {
     Object.assign(s.uniforms, { nOn: this.u.nOn, nPos: this.u.nPos, nCol: this.u.nCol, nDir: this.u.nDir, nWarm: this.u.nWarm });
-    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying float vTall;').replace('#include <begin_vertex>', '#include <begin_vertex>\nvTall = position.y;');
-    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vTall; uniform float nOn; uniform vec3 nPos[2], nCol[2], nDir, nWarm;').replace('#include <lights_fragment_begin>', Neon.bare(this.T)).replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
-      if (nOn > 0.) { ${face === 'hand' ? 'float nY = dot(diffuseColor.rgb, vec3(.2126, .7152, .0722)); material.diffuseColor = mix(material.diffuseColor, vec3(nY) * (1. - metalnessFactor), .22 * nOn);' : ''} vec3 nN = normalize(mix(normal, nonPerturbedNormal, .7)), nD = BRDF_Lambert(material.diffuseColor); float nEdge = ${face === true ? 'smoothstep(24., 58., abs(vEye.x))' : '1.'};
-        // the scan of the head contains the collar: cloth is lit like the rest of the clothes
-        vec3 tone = diffuseColor.rgb; float skin = ${face ? '1.' : 'max(smoothstep(1.575, 1.61, vTall), smoothstep(.30, .55, (tone.r - tone.b) / (tone.r + .004)) * smoothstep(.02, .06, tone.r))'};
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\nvarying float vCloth, vNeck;' + (face ? '' : ' attribute float cloth;')).replace('#include <begin_vertex>', '#include <begin_vertex>\nvNeck = ' + (face === false ? '1. - smoothstep(1.665, 1.70, position.y);' : '0.;') + ' vCloth = ' + (face ? '0.;' : 'cloth;'));
+    s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\nvarying float vCloth, vNeck; uniform float nOn; uniform vec3 nPos[2], nCol[2], nDir, nWarm;').replace('#include <lights_fragment_begin>', `float skin = ${face ? '1.' : '1. - step(.5, vCloth)'};
+      ${face ? '#if 0' : 'if (skin < 1.) {'}
+` + Neon.bare(this.T)).replace('#include <lights_fragment_end>', `#include <lights_fragment_end>
+      if (nOn > 0.) {
         #if NUM_POINT_LIGHTS > 1
-        if (skin < 1.) for (int i = 0; i < 2; i++) { vec3 d = pointLights[i].position + vViewPosition; float q = dot(d, d); reflectedLight.directDiffuse += (1. - skin) * pointLights[i].color * max(dot(normal, d / sqrt(q)), 0.) / q * nD; }
+        for (int i = 0; i < 2; i++) { vec3 d = pointLights[i].position + vViewPosition; float q = dot(d, d); IncidentLight nL; nL.color = pointLights[i].color / q; nL.direction = d / sqrt(q); nL.visible = true; RE_Direct(nL, geometryPosition, normal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight); }
         #endif
-        for (int i = 0; i < 2; i++) { vec3 d = ${face === 'hand' ? 'pointLights[i].position' : 'nPos[i]'} + vViewPosition; float q = dot(d, d), c = clamp((dot(nN, d / sqrt(q)) + .22) / 1.22, 0., 1.); reflectedLight.directDiffuse += nCol[i] * (skin * c * c * nEdge${face === 'hand' ? ' * .85' : ''} / q) * nD; }
-        float b = clamp((dot(nN, nDir) + .5) / 1.5, 0., 1.); reflectedLight.directDiffuse += nWarm * (b * skin${face === 'hand' ? ' * .55' : ''}) * nD;
-        ${face === true ? 'reflectedLight.directSpecular += nWarm * eyeIn * .22 * pow(max(dot(normalize(nDir + normalize(vViewPosition)), normal), 0.), 420.);' : ''} }`);
+      }
+      ${face ? '#endif' : '}'}
+      vec3 nN = normalize(mix(normal, nonPerturbedNormal, .8)), nRim = vec3(0.);
+      if (nOn > 0.) {
+        float nE = pow(1. - clamp(dot(nN, normalize(vViewPosition)), 0., 1.), 2.2)${face === true ? ' * (1. - eyeIn) * smoothstep(36., 60., abs(vEye.x))' : ''} * (1. - .7 * vNeck) * mix(1., smoothstep(-.30, .12, dot(nN, normalize(vViewPosition))), vNeck);   // coloured only where the skin turns away from the viewer
+        for (int i = 0; i < 2; i++) { vec3 d = ${face === 'hand' ? 'pointLights[i].position' : 'nPos[i]'} + vViewPosition; float q = dot(d, d), c = clamp((dot(nN, d / sqrt(q)) + .22) / 1.22, 0., 1.); nRim += nCol[i] * (c * c * nE * 1.5 / q) * BRDF_Lambert(diffuseColor.rgb); }
+      }`)
+      // Skin is shown almost as it was scanned: the picture already holds its own light. Only a soft shade from the shape is added, without lamp shadow, and the tone curve of the screen is undone
+      .replace('#include <opaque_fragment>', `if (skin > 0.) {
+        float w = dot(nN, normalize((viewMatrix * vec4(.10, .70, .70, 0.)).xyz)) * .5 + .5, shade = ${(1 - Neon.SHADE).toFixed(3)} + ${Neon.SHADE.toFixed(3)} * min(w / .78, 1.06); ${face === true ? 'shade = mix(shade, 1., eyeIn);' : ''}
+        vec3 raw = diffuseColor.rgb * shade * (1. - .10 * nOn) + nRim; float m = min(raw.r, min(raw.g, raw.b)); raw += (m < .04 ? sqrt(max(m, 0.) / 6.25) : m + .04) - m; outgoingLight = mix(outgoingLight, raw, skin); }
+      #include <opaque_fragment>`);
   }
   /** Light loop of the renderer without the coloured point lights. */
   static bare(T) { return T.ShaderChunk.lights_fragment_begin.replace(/#if \( NUM_POINT_LIGHTS > 0 \) && defined\( RE_Direct \)/, '#if 0'); }

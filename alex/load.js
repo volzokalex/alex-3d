@@ -17,6 +17,26 @@ const Load = {
   /** Long strings marked with ~ inside small files. */
   async small(o) { await Promise.all(Object.keys(o).map(async k => { const v = o[k]; if (typeof v === 'string' && v[0] === '~') o[k] = new Uint8Array(await Load.inflate(v.slice(1))); else if (v && typeof v === 'object' && !Array.isArray(v)) await Load.small(v); })); return o; },
   positions(q, lo, hi) { const p = new Float32Array(q.length); for (let i = 0; i < q.length; i += 3) for (let k = 0; k < 3; k++) p[i + k] = lo[k] + q[i + k] / 65535 * (hi[k] - lo[k]); return p; },
+  /** Triangles joined over cells of s metres: { a triangle list on the same points }. Points of one cell and one bone become one of them. keep: points on the seams of the texture stay, so nothing opens there. */
+  coarse(p, ix, bones, s, keep) {
+    const n = p.length / 3, to = new Uint32Array(n), size = 1 << 20, head = new Int32Array(size).fill(-1), next = new Int32Array(n), X = new Int32Array(n), Y = new Int32Array(n), Z = new Int32Array(n);
+    for (let i = 0; i < n; i++) {
+      const x = X[i] = Math.floor(p[i * 3] / s), y = Y[i] = Math.floor(p[i * 3 + 1] / s), z = Z[i] = Math.floor(p[i * 3 + 2] / s); if (keep && keep[i]) { to[i] = i; continue; }
+      const h = (Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791)) >>> 0 & size - 1; let j = head[h]; while (j >= 0 && (X[j] !== x || Y[j] !== y || Z[j] !== z || bones[j * 4] !== bones[i * 4] || keep && keep.chart[j] !== keep.chart[i])) j = next[j]; if (j < 0) { next[i] = head[h]; head[h] = i; j = i; } to[i] = j; }
+    const out = new ix.constructor(ix.length); let o = 0; for (let i = 0; i < ix.length; i += 3) { const a = to[ix[i]], b = to[ix[i + 1]], c = to[ix[i + 2]]; if (a !== b && b !== c && a !== c) { out[o++] = a; out[o++] = b; out[o++] = c; } } return out.subarray(0, o);
+  },
+  /** Points that must not move: the ones on an open edge or a texture seam. chart: number of the connected piece a point belongs to. */
+  seams(p, ix) {
+    const n = p.length / 3, up = new Uint32Array(n), root = i => { while (up[i] !== i) i = up[i] = up[up[i]]; return i; }; for (let i = 0; i < n; i++) up[i] = i; for (let i = 0; i < ix.length; i += 3) { const a = root(ix[i]); up[root(ix[i + 1])] = a; up[root(ix[i + 2])] = a; }
+    const keep = new Uint8Array(n), size = 1 << 21, a = new Int32Array(size).fill(-1), b = new Int32Array(size), c = new Uint8Array(size); keep.chart = Uint32Array.from(up, (_, i) => root(i));
+    for (let i = 0; i < ix.length; i++) { const u = ix[i], v = ix[i % 3 === 2 ? i - 2 : i + 1], lo = Math.min(u, v), hi = Math.max(u, v); let h = (Math.imul(lo, 73856093) ^ Math.imul(hi, 19349663)) >>> 0 & size - 1; while (a[h] >= 0 && (a[h] !== lo || b[h] !== hi)) h = h + 1 & size - 1; a[h] = lo; b[h] = hi; c[h]++; }
+    for (let h = 0; h < size; h++) if (a[h] >= 0 && c[h] === 1) keep[a[h]] = keep[b[h]] = 1; return keep;
+  },
+  /** All triangle lists one after the other in one buffer; which part is drawn is a matter of the draw range. */
+  levels(g, bones, far, cast) {
+    const p = g.attributes.position.array, ix = g.index.array, l = [ix, Load.coarse(p, ix, bones, far, Load.seams(p, ix)), Load.coarse(p, ix, bones, cast)], all = new ix.constructor(l.reduce((s, a) => s + a.length, 0)), at = {}; let o = 0;
+    ['full', 'far', 'cast'].forEach((k, i) => { all.set(l[i], o); at[k] = [o, l[i].length]; o += l[i].length; }); g.setIndex(new THREE.BufferAttribute(all, 1)); g.setDrawRange(...at.full); return at;
+  },
   /** Once a buffer is on the GPU its copy in memory is dropped. */
   free(g) { g.computeBoundingSphere(); for (const a of [...Object.values(g.attributes), g.index]) if (a) a.onUpload(function () { this.array = null; }); }
 };

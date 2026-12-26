@@ -34,10 +34,11 @@ class Physics {
       const c = J.castObject(s.Create(this.bodies[p], this.bodies[i]), J.HingeConstraint); this.sys.AddConstraint(c); this.joint[name] = { c, stiff, damp, torque }; if (stiff) { c.SetMotorState(J.EMotorState_Position); c.SetTargetAngle(rest * D); }
     };
     const up = [0, 1, 0], lean = [0, .966, .259];
-    ball('spine1', up, lean, [24, 8], 8, 1, 1900, 95, 700); ball('spine2', up, lean, [24, 8], 8, 1, 1900, 90, 700); ball('chest', up, lean, [23, 8], 8, 1, 1900, 85, 700); ball('neck', up, [0, 1, .02], [23, 18], 27, .3, 95, 4.5, 40); ball('head', up, [0, 1, .02], [22, 17], 36, .2, 75, 3, 30);
+    const NECK_UP = [2.8, 1.7], nod = a => new T.Quaternion().setFromAxisAngle(new T.Vector3(1, 0, 0), -a * D);   // the weight of the head bends both joints forward by about 5 degrees; the muscles aim that much higher, so the head rests upright
+    ball('spine1', up, lean, [24, 8], 8, 1, 1900, 95, 700); ball('spine2', up, lean, [24, 8], 8, 1, 1900, 90, 700); ball('chest', up, lean, [23, 8], 8, 1, 1900, 85, 700); ball('neck', up, [0, 1, .02], [23, 13], 27, .3, 95, 4.5, 40, nod(NECK_UP[0])); ball('head', up, [0, 1, .02], [22, 13], 36, .2, 75, 3, 30, nod(NECK_UP[1]));
     for (const [s, k] of [[1, 'L'], [-1, 'R']]) {
       const at = n => rig.rest[id[n + k]], dir = (a, b) => at(b).clone().sub(at(a)).normalize(), ua = dir('upper', 'fore'), fa = dir('fore', 'hand'), el = ua.clone().add(fa).normalize().cross(new T.Vector3(0, 0, 1)).normalize();
-      ball('clav' + k, [s, 0, 0], [s, .20, 0], 24, 8, .5, 520, 22, 110); ball('upper' + k, ua.toArray(), [s * .76, -.16, .60], 92, 75, .3, 3.6, .42, 14, new T.Quaternion().setFromUnitVectors(ua, nrm([s * .20, -.97, .10]))); hinge('fore' + k, el.toArray(), -6, 138, .12, 1.3, .14, 3, 14); ball('hand' + k, fa.toArray(), fa.toArray(), 48, 40, .05, .5, .03, 1.2);
+      ball('clav' + k, [s, 0, 0], [s, .20, 0], 24, 8, .5, 520, 22, 110); ball('upper' + k, ua.toArray(), [s * .76, -.16, .60], 92, 75, .3, 3.6, .42, 14, new T.Quaternion().setFromUnitVectors(ua, nrm([s * .20, -.97, .10]))); hinge('fore' + k, el.toArray(), -6, 130, .12, 1.3, .14, 3, 14); ball('hand' + k, fa.toArray(), fa.toArray(), 48, 40, .05, .5, .03, 1.2);
       ball('thigh' + k, [0, -1, 0], [s * .174, -.732, .659], [68, 35], 32, 1, 9, 1.6, 60, null, true); hinge('shin' + k, [1, 0, 0], -2, 138, .6, 7, .9, 30, 1); ball('foot' + k, [0, -1, 0], [0, -1, 0], 34, 16, .4, 30, 2, 25); hinge('toe' + k, [1, 0, 0], -52, 12, .05, 5, .15, 8);
     }
     // every foot hangs on a moving anchor: fixed while he stands, free while the leg is pulled, led home afterwards
@@ -49,7 +50,7 @@ class Physics {
       this.hold = (soft, tone) => { const set = (a, k, d, lim, turn) => { const m = c.GetMotorSettings(a), q = m.mSpringSettings; q.mMode = J.ESpringMode_StiffnessAndDamping; q.mStiffness = k; q.mDamping = d; if (turn) { m.mMinTorqueLimit = -lim; m.mMaxTorqueLimit = lim; } else { m.mMinForceLimit = -lim; m.mMaxForceLimit = lim; } }; const w = soft ? .22 : 1; tr.forEach((a, i) => set(a, 26000 * w, 2700 * (w + 1) / 2, i === 1 ? 4000 : 2200)); const t = .012 + .988 * tone * tone; set(X, 2600 * t, 210 * (.16 + .84 * tone), 900, 1); set(Y, 1500, 110, 700, 1); set(Z, 700 + 1900 * t, 150, 900, 1); }; this.hold(false, 1); }
     this.total = Object.values(Physics.MASS).reduce((a, b) => a + b); this.home = rig.rest[0].clone(); this.tone = 1; this.grabs = new Map(); this.quiet = 0; this.awake = true; this.time = 0; this.push = [];
     this.ray = { cast: new J.RRayCast(), set: new J.RayCastSettings(), bpf: new J.DefaultBroadPhaseLayerFilter(this.jolt.GetObjectVsBroadPhaseLayerFilter(), 1), olf: new J.DefaultObjectLayerFilter(this.jolt.GetObjectLayerPairFilter(), 1), bf: new J.BodyFilter(), sf: new J.ShapeFilter() };
-    for (let i = 0; i < 1400; i++) this.step(); this.start = this.snapshot(); this.startGoal = this.goal.clone(); this.read();
+    if (!Stance.use(this, rig, hulls)) { for (let i = 0; i < 1400; i++) this.step(); this.start = this.snapshot(); this.startGoal = this.goal.clone(); this.read(); }
   }
   P(i, out = new THREE.Vector3()) { const p = this.bodies[i].GetPosition(); return out.set(p.GetX(), p.GetY(), p.GetZ()); }
   Q(i, out = new THREE.Quaternion()) { const q = this.bodies[i].GetRotation(); return out.set(q.GetX(), q.GetY(), q.GetZ(), q.GetW()); }
