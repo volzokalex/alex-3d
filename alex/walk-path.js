@@ -1,10 +1,10 @@
 // Where he can walk: simple footprints of the things on the floor, a distance field over them and a way around them.
 // Shapes: { poly: [[x, z], ...] } convex, { a: [x, z], b: [x, z], r } rod or leg, { c: [x, z], r } round. Optional pad: metres that are added to the distance (a cable needs less room than a table).
 class WalkMap {
-  static SET = { body: .335, bound: 3.2, cell: .06 };   // metres: half his width with hanging arms; how far from the middle the floor is lit; grid
+  static SET = { body: .335, bound: typeof Room !== 'undefined' ? Room.bound : 3.2, cell: .06 };   // metres: half his width with hanging arms; how far from the middle the floor is lit; grid
   /** dock: a place inside the furniture with one way in and out: { x, z, facing, gate: [x, z] }. */
   constructor(shapes, opt = {}) {
-    const S = { ...WalkMap.SET, ...opt }; this.S = S; this.shapes = shapes; this.dock = opt.dock || null; const n = this.n = Math.ceil(2 * S.bound / S.cell) + 1, F = this.F = new Float32Array(n * n);
+    const S = { ...WalkMap.SET, ...opt }; this.S = S; this.shapes = shapes; this.packs = WalkMap.packs(shapes); this.dock = opt.dock || null; const n = this.n = Math.ceil(2 * S.bound / S.cell) + 1, F = this.F = new Float32Array(n * n);
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) F[j * n + i] = this.dist(this.at(i), this.at(j));
     // only what can be reached from the gate counts as free
     const seen = this.open = new Uint8Array(n * n), g = this.dock ? this.dock.gate : [0, -1.5], q = [this.cell(...this.closest(g[0], g[1], k => F[k] >= S.body))]; seen[q[0]] = 1;
@@ -15,11 +15,16 @@ class WalkMap {
   /** Distance to the nearest thing or to the end of the floor, metres. */
   dist(x, z) {
     let d = this.S.bound + this.S.body - Math.hypot(x, z);
-    for (const s of this.shapes) {
+    for (const P of this.packs) { if (Math.hypot(x - P.x, z - P.z) - P.r > d) continue; for (const s of P.list) {
       let e; if (s.poly) { let out = 1e9, inside = true; const p = s.poly; for (let i = 0, k = p.length - 1; i < p.length; k = i++) { const ax = p[k][0], az = p[k][1], bx = p[i][0] - ax, bz = p[i][1] - az, t = Math.max(0, Math.min(1, ((x - ax) * bx + (z - az) * bz) / (bx * bx + bz * bz || 1))); out = Math.min(out, Math.hypot(x - ax - bx * t, z - az - bz * t)); if (((x - ax) * bz - (z - az) * bx) * (s.turn || (s.turn = WalkMap.turn(p))) > 0) inside = false; } e = inside ? -out : out; }
       else { const a = s.a || s.c, b = s.b || a, bx = b[0] - a[0], bz = b[1] - a[1], t = Math.max(0, Math.min(1, ((x - a[0]) * bx + (z - a[1]) * bz) / (bx * bx + bz * bz || 1))); e = Math.hypot(x - a[0] - bx * t, z - a[1] - bz * t) - s.r; }
       e += s.pad || 0; if (e < d) d = e;
-    } return d;
+    } } return d;
+  }
+  /** Shapes that lie together, with a circle round each pack: what is far away is not asked one by one. */
+  static packs(shapes) {
+    const pts = s => s.poly || (s.a ? [s.a, s.b] : [s.c]), out = [], by = new Map(); for (const s of shapes) { const p = pts(s), x = p.reduce((a, q) => a + q[0], 0) / p.length, z = p.reduce((a, q) => a + q[1], 0) / p.length, k = Math.round(x / .8) + ' ' + Math.round(z / .8); if (!by.has(k)) by.set(k, []); by.get(k).push(s); }
+    for (const list of by.values()) { const all = list.flatMap(pts), x = all.reduce((a, q) => a + q[0], 0) / all.length, z = all.reduce((a, q) => a + q[1], 0) / all.length; out.push({ x, z, r: Math.max(...list.flatMap(s => pts(s).map(q => Math.hypot(q[0] - x, q[1] - z) + (s.r || 0)))), list }); } return out;
   }
   static turn(p) { let a = 0; for (let i = 0, k = p.length - 1; i < p.length; k = i++) a += p[k][0] * p[i][1] - p[i][0] * p[k][1]; return Math.sign(a) || 1; }
   closest(x, z, ok) { const n = this.n; let b = -1, m = 1e9; for (let k = 0; k < n * n; k++) if (ok(k)) { const d = (this.at(k % n) - x) ** 2 + (this.at((k / n) | 0) - z) ** 2; if (d < m) { m = d; b = k; } } return b < 0 ? [x, z] : [this.at(b % n), this.at((b / n) | 0)]; }
@@ -48,7 +53,7 @@ class WalkMap {
     for (const id in spots) { const s = spots[id], d = Layout.DEVICES[id], m = Layout.place(s.at, s.face, s.tilt); out.push({ poly: [[-d.w / 2, 0], [d.w / 2, 0], [d.w / 2, -d.d], [-d.w / 2, -d.d]].map(([x, z]) => { const p = m.point([x, 0, z]); return [p[0], p[2]]; }) }); }
     for (const [A, B, r] of Furniture.rods(spots)) out.push({ a: [A[0], A[2]], b: [B[0], B[2]], r, pad: Math.max(A[1], B[1]) < .12 ? .12 : 0 });   // flat feet of the stands: the shoulders may pass over them
     for (const p of paths) for (let i = 1; i < p.length; i++) out.push({ a: [p[i - 1][0], p[i - 1][2]], b: [p[i][0], p[i][2]], r: .01, pad: .16 });
-    return out;
+    if (typeof Room !== 'undefined') out.push(...Room.shapes()); return out;
   }
 }
 if (typeof module !== 'undefined') module.exports = { WalkMap };

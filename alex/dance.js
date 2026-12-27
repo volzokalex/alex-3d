@@ -17,7 +17,8 @@ class Dance {
     w.update = dt => { if (me.on) me.step(dt); else { if (me.tidy) me.tidying(dt); me.ease(dt); up.call(w, dt); } };
     w.evaluate = (u, O) => { ev.call(w, u, O); const t = me.tidy; if (t && t.k !== null) O[4 + Walk.J * 3 + 2 + t.k] += t.up; return O; };
     w.steer = (x, z, fast) => { me.dir = x || z ? [x, z, !!fast] : null; if (!me.on) steer.call(w, x, z, fast); };
-    w.walkTo = (...a) => { if (me.on) me.stop(true); return to.apply(w, a); }; w.stop = () => { if (me.on) me.dir = null; else stop.call(w); };
+    w.walkTo = (...a) => { if (me.on) me.stop(true); me.dir = null; return to.apply(w, a); }; w.stop = () => { me.dir = null; if (!me.on) stop.call(w); };   // a key let go before the dance is not remembered after it
+   
     const L = P.limbs, limit = L && L.limit; if (limit) L.limit = (k, loose, dt) => limit.call(L, k, loose || !!me.on, dt);   // the clips keep the ranges of limbs.js themselves; what is left (an arm whipping past the head) is corrected gently, never by a jump
     const drive = walker.steer; walker.steer = (x, z, fast) => { if (me.on && !x && !z) { me.dir = null; walker.held = null; walker.down = walker.aimed = false; walker.idle = 0; return; } drive.call(walker, x, z, fast); };   // let go near the gear: he goes on dancing there, he is not called back to his place
     // legs that cross: Walk looks at the shins only and pushes the knees at once; here shoes, shins and knees keep apart by their drawn widths, softly

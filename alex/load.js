@@ -40,3 +40,4 @@ const Load = {
   /** Once a buffer is on the GPU its copy in memory is dropped. */
   free(g) { g.computeBoundingSphere(); for (const a of [...Object.values(g.attributes), g.index]) if (a) a.onUpload(function () { this.array = null; }); }
 };
+if (window.Slim) Slim.hook(Load);   // slim set, added by build/slim/slim.cjs

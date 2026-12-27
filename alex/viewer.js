@@ -251,7 +251,7 @@ attribute vec3 along, tint; attribute vec4 gi, gw; attribute float arc; uniform 
       // travel around the figure instead of through it
       const o0 = move.p0.clone().sub(move.t0), o1 = move.p.clone().sub(move.t), s0 = new T.Spherical().setFromVector3(o0), s1 = new T.Spherical().setFromVector3(o1); let dt = s1.theta - s0.theta; dt = Math.atan2(Math.sin(dt), Math.cos(dt));
       ctl.target.lerpVectors(move.t0, move.t, e); camera.position.setFromSphericalCoords(s0.radius * Math.pow(s1.radius / s0.radius, e), s0.phi + (s1.phi - s0.phi) * e, s0.theta + dt * e).add(ctl.target); if (k === 1) move = null; dirty = 3; }
-    if (started) play(now || performance.now()); limits(); ctl.update();
+    if (started) play(now || performance.now()); limits(); ctl.update(); if (window.VIEW && VIEW.aim && VIEW.aim()) dirty = Math.max(dirty, 2); if (typeof Space !== 'undefined') Space.step(0, { man: Space.where(window.WALKER, rig), camera });
     const tnow = performance.now();
     if (glasses.update(tnow)) dirty = Math.max(dirty, 1); if (glasses.on || glasses.busy) glasses.place(); jerk(tnow); const looks = eyes.update(tnow);
     if (dirty > 0) { fit(); mood(); thin(); detail(); Environment.follow(rig); Environment.shadows(renderer, scene, warmup); renderer.render(scene, camera); dirty--; if (warmup && !--warmup) { for (const k in halo) halo[k].visible = false; } } else if (looks) glance();

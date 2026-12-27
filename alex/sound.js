@@ -31,7 +31,7 @@ class Ember {
   open() {
     if (this.ctx && this.ctx.state !== 'closed') return true; const C = window.AudioContext || window.webkitAudioContext; if (!C) return false; try { if (navigator.audioSession) navigator.audioSession.type = 'playback'; } catch {}
     try { this.ctx = new C({ latencyHint: 'interactive', sampleRate: 44100 }); } catch { try { this.ctx = new C(); } catch { return false; } }
-    const c = this.ctx; this.out = c.createGain(); this.out.gain.value = this.S.master; this.out.connect(c.destination); c.onstatechange = () => { if (c.state === 'running') this.settle(); }; if (c.state === 'running') c.suspend().catch(() => {}); return true;
+    const c = this.ctx; this.out = c.createGain(); this.out.gain.value = this.S.master; if (typeof Space !== 'undefined') Space.make(c, this.out, c.destination, { phone: BOOT.lite }); else this.out.connect(c.destination); c.onstatechange = () => { if (c.state === 'running') this.settle(); }; if (c.state === 'running') c.suspend().catch(() => {}); return true;
   }
   async load() {
     const v = '?v=' + this.S.version; await Sound.script('data/loops/meta.js' + v); const M = this.meta = window.EMBER_LOOPS_META; this.bar = M.barSeconds; this.beat = this.bar / 4; this.step = this.beat / 4; this.length = 16 * this.bar; if (!this.ctx) return;
