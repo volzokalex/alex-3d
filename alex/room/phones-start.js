@@ -1,0 +1,1 @@
+(async()=>{await BOOT.when(()=>window.STUDIO&&window.VIEW&&Things.deck&&window.WALKER&&WALKER.walk&&window.WRITER),await Phones.make(WALKER,STUDIO.player,{picture:await Things.picture("hd650",()=>HD650.src),home:Things.deck.cabinet.group}),BOOT.mark("headphones"),VIEW.run()})().catch(e=>console.error("headphones: not loaded",e));

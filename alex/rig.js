@@ -41,13 +41,20 @@ class Rig {
     this.restless = most > .004; if (!this.restless) for (const s of Object.values(this.loose)) { s.want = s.sway = s.sv = 0; s.bend.fill(0); s.v.fill(0); }
   }
   upload() {
-    if (this.hold) { this.due = true; return; } this.fingers();
+    if (this.hold) { this.due = true; return; } this.fingers(); this.stale = true;
     const u = this.uniform.value, t = new THREE.Vector3();
     for (let i = 0; i < this.n; i++) { const q = this.rot[i]; t.copy(this.rest[i]).applyQuaternion(q).negate().add(this.pos[i]); u[i * 2].set(q.x, q.y, q.z, q.w); u[i * 2 + 1].set(.5 * (t.x * q.w + t.y * q.z - t.z * q.y), .5 * (-t.x * q.z + t.y * q.w + t.z * q.x), .5 * (t.x * q.y - t.y * q.x + t.z * q.w), -.5 * (t.x * q.x + t.y * q.y + t.z * q.z)); }
   }
+  /** The bones for all shaders: block number 0, which is what a program takes when nobody tells it another one. */
+  block() { return `layout(std140) uniform Bones { vec4 dq[${this.n * 2}]; };`; }
+  /** Before a picture is drawn: the bones go to the card, once and only if they have moved. */
+  send(gl) {
+    if (!this.stale) return; this.stale = false; const u = this.uniform.value, d = this.flat || (this.flat = new Float32Array(this.n * 8)); for (let i = 0, k = 0; i < u.length; i++) { const v = u[i]; d[k++] = v.x; d[k++] = v.y; d[k++] = v.z; d[k++] = v.w; }
+    if (!this.store) { this.store = gl.createBuffer(); gl.bindBuffer(gl.UNIFORM_BUFFER, this.store); gl.bufferData(gl.UNIFORM_BUFFER, d, gl.DYNAMIC_DRAW); } else { gl.bindBuffer(gl.UNIFORM_BUFFER, this.store); gl.bufferSubData(gl.UNIFORM_BUFFER, 0, d); } gl.bindBufferBase(gl.UNIFORM_BUFFER, 0, this.store);
+  }
   /** Rest space to world for one bone. */
   matrix(name, out = this.M) { const i = this.id[name], t = new THREE.Vector3().copy(this.rest[i]).applyQuaternion(this.rot[i]).negate().add(this.pos[i]); return out.makeRotationFromQuaternion(this.rot[i]).setPosition(t); }
-  head() { return `attribute vec4 bi, bw; uniform vec4 dq[${this.n * 2}]; vec4 skR, skD;
+  head() { return `attribute vec4 bi, bw; ${this.block()} vec4 skR, skD;
     void skinSetup() { ivec4 k = ivec4(bi + .5); vec4 r0 = dq[k.x * 2]; skR = r0 * bw.x; skD = dq[k.x * 2 + 1] * bw.x;
       for (int j = 1; j < 4; j++) { vec4 r = dq[k[j] * 2]; float s = dot(r, r0) < 0. ? -bw[j] : bw[j]; skR += r * s; skD += dq[k[j] * 2 + 1] * s; } float l = 1. / length(skR); skR *= l; skD *= l; }
     vec3 skinN(vec3 v) { return v + 2. * cross(skR.xyz, cross(skR.xyz, v) + skR.w * v); }
@@ -56,7 +63,7 @@ class Rig {
       m = 4. * m * (1. - m); if (m > .02) { vec3 l = vec3(0.); for (int j = 0; j < 4; j++) l += bw[j] * dqP(dq[k[j] * 2], dq[k[j] * 2 + 1], v); p = mix(p, l, m * .75); } return p; }\n`; }   // armpits: part linear, otherwise raised arms balloon
   /** Adds skinning to a shader; the last vertex change must stay in front of morphtarget_vertex. */
   patch(s) {
-    s.uniforms.dq = this.uniform; s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\n' + this.head());
+    s.vertexShader = s.vertexShader.replace('#include <common>', '#include <common>\n' + this.head());
     if (s.vertexShader.includes('#include <beginnormal_vertex>')) s.vertexShader = s.vertexShader.replace('#include <beginnormal_vertex>', '#include <beginnormal_vertex>\nskinSetup(); objectNormal = skinN(objectNormal);');
     s.vertexShader = s.vertexShader.replace('#include <morphtarget_vertex>', 'skinSetup(); transformed = skinP(transformed);\n#include <morphtarget_vertex>');
   }
